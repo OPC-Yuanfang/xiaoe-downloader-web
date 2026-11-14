@@ -100,6 +100,7 @@
     const hasProgress = progress > 0 || Number(task.downloaded_bytes) > 0;
     const showTransfer = task.status !== 'completed' && (['downloading', 'merging'].includes(task.status) || hasProgress);
     const problem = taskProblem(task);
+    const audioError = task.audio_error?.startsWith('MP3 已移动或删除') ? '' : task.audio_error;
     let actions = '';
     if (ACTIVE.includes(task.status)) actions += taskButton(task,'pause','暂停','pause');
     if (task.status === 'paused') actions += taskButton(task,'resume','继续下载','play',true);
@@ -119,7 +120,7 @@
       } else if (task.audio_status === 'completed') {
         actions += taskButton(task,'audio-reveal','定位 MP3','folder');
       } else {
-        actions += taskButton(task,'audio',task.audio_status === 'error' ? '重试导出 MP3' : '导出 MP3','download');
+        actions += taskButton(task,'audio','导出 MP3','download');
       }
     }
 
@@ -144,7 +145,7 @@
       <div class="task-body">
         <div class="task-title-line"><h3>${escape(task.title || '等待解析课程名称')}</h3><span class="task-status ${escape(task.status)}">${escape(status)}</span></div>
         <span class="task-url" title="${escape(safeSource(task.url || ''))}">${escape(safeSource(task.url || ''))}</span>
-        ${transfer}${note}${waiting}${task.audio_error ? `<p class="task-error">音频：${escape(task.audio_error)}</p>` : ''}
+        ${transfer}${note}${waiting}${audioError ? `<p class="task-error">音频：${escape(audioError)}</p>` : ''}
       </div>
       <div class="task-footer">${result}<div class="task-actions">${actions}</div></div>
     </article>`;
@@ -446,5 +447,6 @@
   void poll();
   pollingTimer=setInterval(()=>{if(!document.hidden)void poll();},2000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)void poll();});
+  window.addEventListener('focus',()=>{void poll();});
   window.addEventListener('pagehide',()=>clearInterval(pollingTimer));
 })();
