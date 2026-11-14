@@ -77,7 +77,8 @@
     return canLogin(task) && (task.status === 'needs_auth' || ['browser_unavailable', 'browser_connection'].includes(task.error_code));
   }
   function taskButton(task, action, label, name, primary = false) {
-    return `<button class="button${primary ? ' primary' : ''}" data-task-action="${action}" data-task-id="${escape(task.id)}"${connected ? '' : ' disabled'}>${icon(name)}${label}</button>`;
+    const hints = {reveal:'在文件夹中选中视频文件',watch:'在浏览器中打开课程播放页面',audio:'导出为 MP3 音频，保存在视频旁边','audio-reveal':'在文件夹中选中 MP3 音频',copy:'复制视频的本地路径',delete:'只移除记录，保留已下载文件',refresh:'更新失效的播放地址并保留下载进度'};
+    return `<button title="${escape(hints[action] || label)}" class="button${primary ? ' primary' : ''}" data-task-action="${action}" data-task-id="${escape(task.id)}"${connected ? '' : ' disabled'}>${icon(name)}${label}</button>`;
   }
   function taskProblem(task) {
     if (task.error_code === 'unsupported_url') return '请检查课程链接，或补充可播放的媒体地址。';
@@ -95,7 +96,7 @@
     const bytes = `${formatBytes(task.downloaded_bytes).text}${task.total_bytes ? ` / ${formatBytes(task.total_bytes).text}` : ''}`;
     const speed = Number(task.speed || task.speed_bytes || 0);
     const hasProgress = progress > 0 || Number(task.downloaded_bytes) > 0;
-    const showTransfer = ['downloading', 'merging'].includes(task.status) || hasProgress;
+    const showTransfer = task.status !== 'completed' && (['downloading', 'merging'].includes(task.status) || hasProgress);
     const problem = taskProblem(task);
     let actions = '';
     if (ACTIVE.includes(task.status)) actions += taskButton(task,'pause','暂停','pause');
@@ -107,25 +108,28 @@
       actions += taskButton(task,'login','登录','user-check');
     }
     else if (task.status === 'error') actions += taskButton(task,'retry','重试','refresh',true);
-    if (canLogin(task)) actions += taskButton(task,'watch','打开播放页面','external-link');
     if (task.status === 'completed') {
-      actions += taskButton(task,'reveal','打开所在文件夹','folder',true);
+      actions += taskButton(task,'reveal','打开文件夹','folder',true);
+      if (canLogin(task)) actions += taskButton(task,'watch','在线观看','external-link');
       if (['queued','exporting'].includes(task.audio_status)) {
-        const label = task.audio_status === 'queued' ? 'MP3 等待导出' : `导出 MP3 ${Number(task.audio_progress || 0).toFixed(0)}%`;
+        const label = task.audio_status === 'queued' ? 'MP3 排队中' : `MP3 导出中 ${Number(task.audio_progress || 0).toFixed(0)}%`;
         actions += `<button class="button" disabled aria-busy="true">${icon('refresh')}${escape(label)}</button>`;
       } else if (task.audio_status === 'completed') {
-        actions += taskButton(task,'audio-reveal','打开 MP3 文件夹','folder');
+        actions += taskButton(task,'audio-reveal','定位 MP3','folder');
       } else {
         actions += taskButton(task,'audio',task.audio_status === 'error' ? '重试导出 MP3' : '导出 MP3','download');
       }
     }
 
+    if (task.status !== 'completed' && canLogin(task)) actions += taskButton(task,'watch','在线观看','external-link');
+
     let menu = '';
     if (ATTENTION.includes(task.status) && !primaryRefresh) menu += taskButton(task,'refresh','更新播放链接','link');
-    if (task.status === 'completed') menu += taskButton(task,'copy','复制文件路径','copy');
-    if (!ACTIVE.includes(task.status)) menu += taskButton(task,'delete','移除任务记录','trash');
-    if (menu) actions += `<details class="task-more"><summary class="icon-button" aria-label="更多操作：${escape(task.title || '课程')}" title="更多操作">${icon('more')}</summary><div class="task-menu">${menu}</div></details>`;
+    if (task.status === 'completed') menu += taskButton(task,'copy','复制路径','copy');
+    if (!ACTIVE.includes(task.status)) menu += taskButton(task,'delete','移除记录','trash');
+    if (menu) actions += `<details class="task-more"><summary class="icon-button" aria-label="更多操作：${escape(task.title || '课程')}" title="更多操作">${icon('more')}<span class="more-label">更多</span></summary><div class="task-menu">${menu}</div></details>`;
 
+    const result = task.status === 'completed' ? `<div class="task-result"><span>视频已保存 · ${escape(formatBytes(task.downloaded_bytes).text)}</span>${task.audio_status === 'completed' ? '<span class="audio-ready">MP3 已导出</span>' : ''}</div>` : '';
     const transfer = showTransfer ? `
       <div class="task-transfer">
         <progress class="task-progress" aria-label="${escape(task.title || '课程')}下载进度" max="100" value="${progress.toFixed(2)}">${progress.toFixed(1)}%</progress>
@@ -140,7 +144,7 @@
         <span class="task-url" title="${escape(safeSource(task.url || ''))}">${escape(safeSource(task.url || ''))}</span>
         ${transfer}${note}${waiting}${task.audio_error ? `<p class="task-error">音频：${escape(task.audio_error)}</p>` : ''}
       </div>
-      <div class="task-actions">${actions}</div>
+      <div class="task-footer">${result}<div class="task-actions">${actions}</div></div>
     </article>`;
   }
   function renderTasks() {
@@ -152,7 +156,7 @@
     const action = focus?.dataset.taskAction, id = focus?.dataset.taskId;
     if (!matching.length) {
       const hasTasks = tasks.length > 0;
-      $('#task-list').innerHTML = `<div class="empty-state"><div class="empty-illustration">${icon(hasTasks ? 'search' : 'archive')}</div><h3>${hasTasks ? '这里还没有符合条件的任务' : '让你的第一门课程，有处安放'}</h3><p>${hasTasks ? '试试其他筛选条件，或换一个课程关键词。' : '粘贴课程链接或导入 TXT 文件，开始建立自己的课程资料库。'}</p>${hasTasks ? '<button class="button" data-action="clear-filter">查看全部任务</button>' : `<button class="button" data-open="import-dialog">${icon('plus')}添加课程链接</button>`}</div>`;
+      $('#task-list').innerHTML = `<div class="empty-state"><div class="empty-illustration">${icon(hasTasks ? 'search' : 'archive')}</div><h3>${hasTasks ? '没有找到匹配的课程' : '添加第一条课程链接'}</h3><p>${hasTasks ? '试试其他筛选条件，或换一个课程关键词。' : '粘贴课程链接或导入 TXT 文件，开始建立自己的课程资料库。'}</p>${hasTasks ? '<button class="button" data-action="clear-filter">查看全部任务</button>' : `<button class="button" data-open="import-dialog">${icon('plus')}添加链接</button>`}</div>`;
     } else $('#task-list').innerHTML = matching.map(renderTask).join('');
     if (action && id) $(`[data-task-action="${CSS.escape(action)}"][data-task-id="${CSS.escape(id)}"]`)?.focus({preventScroll:true});
   }
@@ -269,10 +273,10 @@
     const openButton = $('#login-open-button');
     openButton.disabled = busy || !connected;
     openButton.setAttribute('aria-busy', String(busy));
-    $('#login-open-label').textContent = busy ? '正在打开…' : failed ? '重新打开课程窗口' : ready ? '再次打开课程窗口' : '打开课程登录窗口';
+    $('#login-open-label').textContent = busy ? '正在打开…' : failed ? '重新打开' : ready ? '重新打开' : '打开登录页';
     $('#login-continue').hidden = !loginTaskId;
     $('#login-continue').disabled = !connected || busy;
-    $('#login-continue-label').textContent = '已登录，重试此链接';
+    $('#login-continue-label').textContent = '已登录，继续下载';
   }
   function openDialog(id, trigger, loginTask = null) {
     const dialog = $(`#${id}`);

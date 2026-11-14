@@ -130,6 +130,50 @@ progress.task-progress{appearance:none;-webkit-appearance:none;display:block;wid
   .login-actions .button { width: 100%; }
   #login-open-button { margin-left: 0; }
 }
+/* Task information has the full row; actions form a consistent lower toolbar. */
+.task-row { grid-template-columns: 38px minmax(0, 1fr); gap: 10px 14px; padding: 20px; }
+.task-body { grid-column: 2; }
+.task-title-line { justify-content: space-between; align-items: flex-start; gap: 12px; }
+.task-title-line h3 { flex: 1; min-width: 0; line-height: 1.65; }
+.task-title-line .task-status { flex: none; margin-top: 2px; }
+.task-footer { grid-column: 2; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; }
+.task-result { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; color: var(--muted); font-size: 12px; }
+.audio-ready { color: var(--primary); }
+.task-actions { margin: 0 0 0 auto; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.task-actions .button { min-height: 40px; padding: 8px 12px; font-size: 12px; white-space: nowrap; border-radius: 8px; }
+.task-actions .button svg { width: 16px; height: 16px; }
+.task-actions .button.primary { background: var(--primary-soft); border-color: #c5e2d9; color: #066b5a; box-shadow: none; }
+.task-actions .button.primary:hover { background: #dcefe8; border-color: #98c9b9; }
+.task-more > summary { width: 40px; height: 40px; border-color: var(--line); color: #536b64; }
+.task-menu { min-width: 160px; }
+.task-menu .button { min-height: 40px; }
+.directory-preference > .button { width: 100%; justify-content: center; margin-top: 12px; min-height: 40px; }
+#settings-dialog .input-with-button { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+#setting-directory { grid-column: 1 / -1; }
+#settings-dialog .input-with-button .button { min-height: 42px; justify-content: center; }
+@media (max-width: 680px) {
+  .task-row { grid-template-columns: 32px minmax(0, 1fr); padding: 16px; gap: 10px; }
+  .task-row .task-icon { width: 32px; height: 36px; }
+  .task-footer { gap: 12px; }
+  .task-result { flex-basis: 100%; }
+  .task-actions { width: 100%; margin-left: 0; justify-content: flex-start; gap: 8px; }
+  .task-actions .button { min-height: 44px; padding: 8px 10px; }
+  .task-more > summary { width: 44px; height: 44px; }
+  .task-menu { left: auto; right: 0; }
+  .task-title-line { gap: 8px; }
+  .task-title-line h3 { font-size: 14px; }
+  .task-title-line .task-status { font-size: 11px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .login-launch-status.is-opening .login-state-icon svg, #login-open-button[aria-busy="true"] #login-open-icon svg { animation: none; }
+}
+
+/* Keep all four task controls balanced on narrow phones. */
+.more-label { display: none; }
+@media (max-width: 480px) {
+  .task-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .task-actions > .button { width: 100%; justify-content: center; min-width: 0; padding: 8px 6px; }
+  .task-actions > .task-more { min-width: 0; width: 100%; }
+  .task-actions .task-more > summary { width: 100%; display: flex; justify-content: center; gap: 6px; border-radius: 8px; font-size: 12px; white-space: nowrap; }
+  .more-label { display: inline; }
 }
