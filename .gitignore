@@ -1,0 +1,47 @@
+# System files, dependencies, and caches
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+node_modules/
+.pytest_cache/
+
+# Local configuration, login sessions, and task history
+.env
+.env.*
+!.env.example
+.webapp-data/
+browser-profile/
+browser-data/
+*.sqlite*
+*.db
+*.db-*
+*.pid
+*.log
+
+# Downloaded media and resumable fragments (including custom output paths)
+课程下载/
+下载验证/
+*.mp4
+*.mkv
+*.mov
+*.mp3
+*.m4a
+*.m3u8
+*.part
+.replay-parts/
+.mp4-resume.json
+.mp4-resume.json.tmp
+
+# Generated download and verification records
+下载检查.json
+下载汇总.json
+任务清单.json
+音画同步检查.json
+全片解码检查.json
+检查结果.json
+开头声音对照.json
+静音片段对照.json
+封装日志.txt
+解码进度.txt
+画面抽检.jpg

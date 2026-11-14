@@ -1,0 +1,6 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "xiaoe-downloader-web",
+  "pages_build_output_dir": "../webapp/static",
+  "compatibility_date": "2026-11-14"
+}

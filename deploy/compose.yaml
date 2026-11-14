@@ -1,0 +1,19 @@
+services:
+  downloader:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    ports:
+      - "127.0.0.1:${XET_PORT:-8765}:8765"
+    environment:
+      XET_API_TOKEN: "${XET_API_TOKEN:?请先设置 XET_API_TOKEN}"
+      XET_ALLOWED_ORIGINS: "${XET_ALLOWED_ORIGINS:-}"
+    volumes:
+      - task-data:/data
+      - "${XET_DOWNLOAD_DIR:-../课程下载/Web}:/downloads"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+volumes:
+  task-data:

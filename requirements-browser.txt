@@ -1,0 +1,2 @@
+# Optional: official browser login and automatic player URL capture.
+playwright>=1.49,<2

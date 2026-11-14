@@ -1,0 +1,18 @@
+# Only application source belongs in the build context. Existing course media,
+# signed URLs, browser profiles, and task databases must stay on this machine.
+**
+!webapp/
+!webapp/**
+!tools/
+!tools/download_replay.py
+!deploy/
+!deploy/Dockerfile
+**/__pycache__/
+**/*.pyc
+**/.DS_Store
+**/.env
+**/.env.*
+**/*.sqlite*
+**/*.db
+**/browser-profile/
+**/browser-data/
