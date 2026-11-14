@@ -190,6 +190,15 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and path == "/api/state":
                 state = self.server.manager.state()
                 auth = self.server.browser.status()
+                auth["recovery_needed"] = bool(not auth.get("opened") and
+                    (auth.get("state") == "error" or (auth.get("login") or {}).get("state") == "error"))
+                for task in state["tasks"]:
+                    if not task.get("can_login") or task["status"] not in {"needs_auth", "error"}:
+                        continue
+                    if auth["recovery_needed"]:
+                        task["error_code"] = "browser_connection"
+                    elif auth.get("opened") and task.get("error_code") == "browser_connection":
+                        task["error_code"] = "login_required"
                 state.update(auth=auth, capabilities={"ffmpeg": bool(shutil.which("ffmpeg")), "browser": bool(auth.get("available")),
                                                        "folder_picker": sys.platform == "darwin"})
                 self._json(state)
@@ -201,18 +210,29 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self.server.manager.update_settings(self._body()))
             elif method == "POST" and path == "/api/auth/open":
                 payload = self._body()
-                self._json(self.server.browser.open_login(payload.get("url") or "https://www.xiaoeknow.com/"))
+                if payload.get("task_id"):
+                    url = self.server.manager.course_source(payload["task_id"])
+                else:
+                    url = payload.get("url")
+                    if not url:
+                        raise ValueError("请选择需要登录的课程，或填写课程/分享链接")
+                self._json(self.server.browser.open_login(url))
+            elif method == "POST" and path == "/api/auth/continue":
+                payload = self._body()
+                self._json(self.server.manager.continue_login_tasks(payload.get("task_id")))
             elif method == "POST" and path == "/api/folders/pick":
                 self._body()
                 self._json(self._pick_folder())
             else:
-                match = re.fullmatch(r"/api/tasks/([0-9a-f]{16})(?:/(pause|resume|retry|refresh|file))?", path)
+                match = re.fullmatch(r"/api/tasks/([0-9a-f]{16})(?:/(pause|resume|retry|refresh|file|source))?", path)
                 if not match:
                     self._json({"error": "接口不存在"}, 404)
                     return
                 identifier, action = match.groups()
                 if action == "file" and method in {"GET", "HEAD"}:
                     self._file(self.server.manager.completed_file(identifier), method)
+                elif action == "source" and method == "GET":
+                    self._json({"url": self.server.manager.course_source(identifier)})
                 elif not action and method == "DELETE":
                     self.server.manager.remove(identifier)
                     self._json({"removed": identifier, "files_kept": True})

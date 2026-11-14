@@ -15,6 +15,7 @@ from urllib import parse
 import uuid
 
 from .downloader import DownloadError, DownloadPaused, Downloader, NeedsAuth, public_url, safe_name, stable_url
+from .browser import validate_course_url
 
 
 ACTIVE = {"resolving", "downloading", "merging"}
@@ -107,16 +108,86 @@ class TaskManager:
         self.db.commit()
 
     def public_task(self, task):
-        hidden = {"media_url", "segment_reference", "headers", "work_dir", "source_key", "referer"}
+        hidden = {"media_url", "segment_reference", "segment_candidates", "headers", "work_dir", "source_key", "referer"}
         result = {key: value for key, value in task.items() if key not in hidden}
         result["url"] = display_url(task["url"])
         result["can_refresh"] = task["status"] in {"paused", "error", "needs_auth"}
+        is_media = parse.urlsplit(task["url"]).path.lower().endswith((".m3u8", ".mp4"))
+        try:
+            validate_course_url(task["url"])
+            result["can_login"] = not is_media
+        except ValueError:
+            result["can_login"] = False
+        result["error_code"] = ""
+        if task["status"] in {"error", "needs_auth"}:
+            message = task.get("error", "")
+            if not is_media and not result["can_login"]:
+                result["error_code"] = "unsupported_url"
+            elif any(fragment in message for fragment in ("无法启动登录浏览器", "浏览器连接", "资料目录被占用")):
+                result["error_code"] = "browser_connection"
+            elif any(fragment in message for fragment in ("浏览器支持", "没有桌面显示", "playwright install", "requirements-browser")):
+                result["error_code"] = "browser_unavailable"
+            elif task["status"] == "needs_auth":
+                result["error_code"] = "login_required"
+                # Older versions rejected official short links before opening
+                # the browser. Present the actionable state after upgrading.
+                if result["can_login"] and "官方课程链接；其他域名" in message:
+                    result["error"] = "分享链接已支持，请打开课程页面登录后继续解析。"
+            else:
+                result["error_code"] = "download_error"
         return result
+
+    def course_source(self, identifier):
+        """Reveal a course link only on demand, behind the normal API gate.
+
+        State snapshots keep URL queries redacted. A login request must still
+        use the exact course URL, since queries can identify the lesson.
+        """
+        if not isinstance(identifier, str):
+            raise ValueError("课程任务编号无效")
+        with self.lock:
+            task = self.tasks.get(identifier)
+            if task is None:
+                raise KeyError("任务不存在")
+            url = task["url"]
+            if parse.urlsplit(url).path.lower().endswith((".m3u8", ".mp4")):
+                raise ValueError("此任务是媒体直链，请更新播放地址；登录请填写课程页面链接")
+            return validate_course_url(url)
 
     def state(self):
         with self.lock:
             return {"settings": dict(self.settings), "tasks": [self.public_task(task) for task in sorted(
                 self.tasks.values(), key=lambda item: item["created_at"], reverse=True)]}
+
+    def _continue_after_login(self):
+        release = getattr(self.browser, "continue_after_login", None)
+        if callable(release):
+            release()
+
+    def continue_login_tasks(self, identifier=None):
+        """Use one shop's browser session for its pending courses together."""
+        with self.changed:
+            if identifier:
+                source = self.course_source(identifier)
+            else:
+                auth = self.browser.status()
+                source = (auth.get("login") or {}).get("url") or auth.get("current_url") or ""
+            host = (parse.urlsplit(source).hostname or "").lower()
+            self._continue_after_login()
+            resumed = []
+            skipped = 0
+            for task in list(self.tasks.values()):
+                if not host or (parse.urlsplit(task["url"]).hostname or "").lower() != host:
+                    continue
+                public = self.public_task(task)
+                eligible = (public["can_login"] and (task["status"] == "needs_auth" or
+                            (task["status"] == "error" and public["error_code"] in
+                             {"browser_connection", "browser_unavailable", "login_required"})))
+                if not eligible:
+                    skipped += 1
+                    continue
+                resumed.append(self.action(task["id"], "retry"))
+            return {"resumed": resumed, "skipped": skipped}
 
     def update_settings(self, payload):
         if not isinstance(payload, dict):
@@ -180,6 +251,7 @@ class TaskManager:
                         "total_bytes": 0, "speed": 0, "error": "", "output_path": "", "work_dir": "",
                         "output_dir": self.settings["output_dir"], "created_at": now(), "updated_at": now(),
                         "media_url": media_url, "referer": referer, "segment_reference": segment_reference,
+                        "segment_candidates": [],
                     }
                     self.tasks[identifier] = task
                     self._save(task)
@@ -187,6 +259,8 @@ class TaskManager:
                     result["added"].append(self.public_task(task))
                 except (ValueError, AttributeError) as exc:
                     result["rejected"].append({"url": display_url(url), "error": safe_error(exc)})
+            if result["added"]:
+                self._continue_after_login()
             self.changed.notify_all()
         return result
 
@@ -214,12 +288,15 @@ class TaskManager:
                         if key in payload:
                             task[key] = payload[key]
                     task.pop("headers", None)
+                    task.pop("segment_candidates", None)
                 elif task["status"] == "needs_auth" and not parse.urlsplit(task["url"]).path.lower().endswith((".m3u8", ".mp4")):
                     # Re-resolve a course after the user logs in; never keep
                     # replaying an expired signature from an earlier session.
                     task["media_url"] = ""
                     task["segment_reference"] = ""
+                    task.pop("segment_candidates", None)
                     task.pop("headers", None)
+                self._continue_after_login()
                 task.update(status="queued", error="", speed=0)
             else:
                 raise ValueError("不支持的任务操作")
@@ -292,7 +369,7 @@ class TaskManager:
             with self.lock:
                 task = dict(self.tasks[identifier])
                 workers = self.settings["segment_workers"]
-            media = {key: task.get(key) for key in ("media_url", "referer", "segment_reference", "headers")}
+            media = {key: task.get(key) for key in ("media_url", "referer", "segment_reference", "segment_candidates", "headers")}
             if not media["media_url"]:
                 if parse.urlsplit(task["url"]).path.lower().endswith((".m3u8", ".mp4")):
                     media["media_url"] = task["url"]
@@ -302,6 +379,10 @@ class TaskManager:
                         resolved = self.browser.resolve(task["url"], stop)
                     except DownloadPaused:
                         raise
+                    except ValueError as exc:
+                        if stop.is_set():
+                            raise DownloadPaused() from None
+                        raise DownloadError(safe_error(exc)) from None
                     except Exception as exc:
                         if stop.is_set():
                             raise DownloadPaused() from None
@@ -319,8 +400,8 @@ class TaskManager:
                 current = self.tasks[identifier]
                 if media.get("title") and not current["work_dir"]:
                     current["title"] = safe_name(media["title"])
-                for key in ("media_url", "referer", "segment_reference", "headers"):
-                    current[key] = media.get(key) or ({} if key == "headers" else "")
+                for key in ("media_url", "referer", "segment_reference", "segment_candidates", "headers"):
+                    current[key] = media.get(key) or ({} if key == "headers" else [] if key == "segment_candidates" else "")
                 if not current["work_dir"]:
                     current["work_dir"] = str(Path(current["output_dir"]) / f"{safe_name(current['title'])}_{identifier[:8]}")
                 title, directory = current["title"], Path(current["work_dir"])

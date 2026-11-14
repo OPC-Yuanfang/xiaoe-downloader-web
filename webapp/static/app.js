@@ -5,6 +5,7 @@
   const paths = {
     archive:'M4 8h16v13H4zM3 3h18v5H3zM9 12h6', download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',sliders:'M4 7h4m4 0h8M4 17h8m4 0h4M8 4v6m4 4v6m4-6v6',link:'M10 13a5 5 0 0 0 7 .3l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.3l-3 3a5 5 0 0 0 7 7l2-2',shield:'M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6zM8 12l3 3 5-6',help:'M9.1 9a3 3 0 1 1 5.8 1c-.7 1.3-2.9 1.7-2.9 4M12 17h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0', 'arrow-up-right':'M7 17 17 7M7 7h10v10',home:'M3 10 12 3l9 7M5 9v12h14V9M9 21v-7h6v7','chevron-down':'m6 9 6 6 6-6',plus:'M12 5v14M5 12h14',layers:'m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5',activity:'M2 12h4l3-9 6 18 3-9h4','check-circle':'m8 12 3 3 5-6M22 12a10 10 0 1 1-4-8','hard-drive':'M5 4h14l3 9v6H2v-6zM2 13h20M6 16h.01M10 16h.01','user-check':'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0m3 4 2 2 4-4','external-link':'M15 3h6v6m0-6L11 13M10 3H4v17h17v-7',refresh:'M20 7v5h-5M4 17v-5h5M5.2 7a8 8 0 0 1 13.2-2L20 7M4 17l1.6 2A8 8 0 0 0 19 17',search:'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',rotate:'M3 10a9 9 0 1 1 1 7M3 4v6h6',folder:'M3 7V4h6l3 3h9v14H3z',sparkles:'m12 3 2.7 6.3L21 12l-6.3 2.7L12 21l-2.7-6.3L3 12l6.3-2.7z','arrow-right':'M4 12h16m-6-6 6 6-6 6',x:'M6 6l12 12M6 18 18 6',upload:'M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5',info:'M12 11v6m0-10h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0','wifi-off':'m2 2 20 20M8.5 8.5a14 14 0 0 1 12.7 2.3M2.8 10.8a14 14 0 0 1 3-1.9M6 14a9 9 0 0 1 8.9-1.8M10 17a4 4 0 0 1 4 0M12 21h.01',video:'M4 3h11l5 5v13H4zM14 3v6h6M9 12l5 3-5 3z',play:'m8 4 12 8-12 8z',pause:'M7 4h3v16H7zM14 4h3v16h-3z',trash:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',copy:'M8 8h13v13H8zM4 16H2V2h14v2','alert-circle':'M12 7v6m0 4h.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0'
   };
+  paths.more = 'M5 12h.01M12 12h.01M19 12h.01';
   function icon(name, cls = '') { return `<svg ${cls ? `class="${cls}"` : ''} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name] || paths.info}"/></svg>`; }
   $$('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });
   const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -18,6 +19,8 @@
   let connection = {base:stored.base || defaultBase,token:stored.token || ''};
   let snapshot = null, filter = 'all', search = '', pollBusy = false, connected = false, initialized = false;
   let renderedTasks = '', refreshId = null, lastCourseURL = '', toastTimer, pollingTimer, openTrigger;
+  let loginTaskId = '', loginRequestPending = false, loginOperationId = null;
+  let loginSelectionVersion = 0, latestLoginOperation = null;
 
   function apiURL(path) { return connection.base.replace(/\/+$/, '') + path; }
   async function api(path, options = {}) {
@@ -63,24 +66,80 @@
     const status = task.status;
     return (filter === 'all' || (filter === 'active' && ACTIVE.includes(status)) || (filter === 'completed' && status === 'completed') || (filter === 'attention' && ATTENTION.includes(status))) && (!search || `${task.title || ''} ${safeSource(task.url || '')}`.toLowerCase().includes(search));
   }
-  function taskButton(task, action, label, name, primary = false) { return `<button class="button${primary ? ' primary' : ''}" data-task-action="${action}" data-task-id="${escape(task.id)}">${icon(name)}${label}</button>`; }
+  function isMediaSource(url) {
+    try { return /\.(m3u8|mp4)$/i.test(new URL(url).pathname); }
+    catch (_) { return false; }
+  }
+  function canLogin(task) {
+    return task.can_login !== false && !isMediaSource(task.url || '');
+  }
+  function pendingCourse(task) {
+    return canLogin(task) && (task.status === 'needs_auth' || ['browser_unavailable', 'browser_connection'].includes(task.error_code));
+  }
+  function courseRecoveryNeeded() {
+    const auth = snapshot?.auth || {};
+    return auth.recovery_needed === true || (!auth.opened && (auth.available === false || (snapshot?.tasks || []).some(task => pendingCourse(task) && ['browser_unavailable', 'browser_connection'].includes(task.error_code))));
+  }
+  function taskButton(task, action, label, name, primary = false) {
+    return `<button class="button${primary ? ' primary' : ''}" data-task-action="${action}" data-task-id="${escape(task.id)}"${connected ? '' : ' disabled'}>${icon(name)}${label}</button>`;
+  }
+  function taskProblem(task) {
+    if (task.error_code === 'unsupported_url') return '请检查课程链接，或补充可播放的媒体地址。';
+    if (pendingCourse(task) && courseRecoveryNeeded()) return '课程浏览器连接已中断，恢复后可复用已有登录资料。';
+    if (task.status === 'needs_auth' && canLogin(task)) return snapshot?.auth?.opened ? '使用同店铺的已有会话继续解析，无需为此课程单独登录。' : '同一店铺只需连接一次，课程共用登录会话。';
+    if (task.status === 'needs_auth') return '播放链接可能已过期，请更新同一视频的播放地址。';
+    if (task.status === 'error') return '下载未完成，可以重试或更新播放链接。';
+    return '';
+  }
   function renderTask(task) {
-    const progress = Math.min(100,Math.max(0,Number(task.progress)||0));
-    const status = STATUS[task.status] || task.status || '等待下载';
+    const progress = Math.min(100, Math.max(0, Number(task.progress) || 0));
+    let status = STATUS[task.status] || task.status || '等待下载';
+    if (task.error_code === 'unsupported_url') status = '链接待检查';
+    if (pendingCourse(task)) status = courseRecoveryNeeded() ? '课程连接待恢复' : '等待解析课程';
     const bytes = `${formatBytes(task.downloaded_bytes).text}${task.total_bytes ? ` / ${formatBytes(task.total_bytes).text}` : ''}`;
     const speed = Number(task.speed || task.speed_bytes || 0);
+    const hasProgress = progress > 0 || Number(task.downloaded_bytes) > 0;
+    const showTransfer = ['downloading', 'merging'].includes(task.status) || hasProgress;
+    const problem = taskProblem(task);
     let actions = '';
     if (ACTIVE.includes(task.status)) actions += taskButton(task,'pause','暂停','pause');
     if (task.status === 'paused') actions += taskButton(task,'resume','继续下载','play',true);
-    if (['error','needs_auth'].includes(task.status)) actions += taskButton(task,'retry','重试','refresh',true);
-    if (ATTENTION.includes(task.status)) actions += taskButton(task,'refresh','更新链接','link');
-    if (task.status === 'completed') actions += taskButton(task,'file','另存文件','download') + taskButton(task,'copy','复制路径','copy');
-    if (!ACTIVE.includes(task.status)) actions += `<button class="icon-button" data-task-action="delete" data-task-id="${escape(task.id)}" aria-label="移除任务：${escape(task.title || '未命名课程')}" title="移除记录，保留本地文件">${icon('trash')}</button>`;
-    return `<article class="task-row ${escape(task.status)}"><div class="task-row-heading"><div class="task-icon">${icon(task.status === 'completed' ? 'check-circle' : 'video')}</div><div class="task-main"><h3>${escape(task.title || '等待解析课程名称')}</h3><span class="task-url" title="${escape(safeSource(task.url || ''))}">${escape(safeSource(task.url || ''))}</span></div><span class="task-status ${escape(task.status)}">${escape(status)}</span></div><progress class="task-progress" aria-label="${escape(task.title || '课程')}下载进度" max="100" value="${progress.toFixed(2)}">${progress.toFixed(1)}%</progress><div class="task-meta"><span>${escape(bytes)}${speed && task.status === 'downloading' ? ` · ${formatBytes(speed).text}/s` : ''}</span><span>${progress.toFixed(1)}%</span></div>${task.error ? `<p class="task-error">${escape(task.error)}</p>` : ''}<div class="task-actions">${actions}</div></article>`;
+    const primaryRefresh = task.error_code === 'unsupported_url' || (task.status === 'needs_auth' && !canLogin(task));
+    if (primaryRefresh) actions += taskButton(task,'refresh','更新播放链接','link',true);
+    else if (pendingCourse(task)) {
+      const recovery = courseRecoveryNeeded();
+      const existingSession = snapshot?.auth?.opened;
+      actions += taskButton(task, !recovery && existingSession ? 'continue-course' : 'login', recovery ? '恢复课程连接' : existingSession ? '继续解析' : '连接课程账号', recovery ? 'refresh' : existingSession ? 'play' : 'user-check', true);
+    }
+    else if (task.status === 'error') actions += taskButton(task,'retry','重试','refresh',true);
+    if (task.status === 'completed') actions += taskButton(task,'file','另存文件','download');
+
+    let menu = '';
+    if (ATTENTION.includes(task.status) && !primaryRefresh) menu += taskButton(task,'refresh','更新播放链接','link');
+    if (task.status === 'completed') menu += taskButton(task,'copy','复制文件路径','copy');
+    if (!ACTIVE.includes(task.status)) menu += taskButton(task,'delete','移除任务记录','trash');
+    if (menu) actions += `<details class="task-more"><summary class="icon-button" aria-label="更多操作：${escape(task.title || '课程')}" title="更多操作">${icon('more')}</summary><div class="task-menu">${menu}</div></details>`;
+
+    const transfer = showTransfer ? `
+      <div class="task-transfer">
+        <progress class="task-progress" aria-label="${escape(task.title || '课程')}下载进度" max="100" value="${progress.toFixed(2)}">${progress.toFixed(1)}%</progress>
+        <div class="task-meta"><span>${escape(bytes)}${speed && task.status === 'downloading' ? ` · ${formatBytes(speed).text}/s` : ''}</span><span>${progress.toFixed(1)}%</span></div>
+      </div>` : '';
+    const note = problem ? `<div class="task-problem"><span>${icon('info')}</span><p>${escape(problem)}</p>${task.error ? `<details class="task-error-details"><summary>详情</summary><p>${escape(task.error)}</p></details>` : ''}</div>` : '';
+    const waiting = task.status === 'queued' ? '<p class="task-waiting">等待下载名额，轮到后会自动开始</p>' : task.status === 'resolving' ? '<p class="task-waiting">正在课程窗口获取播放地址，需要时请完成登录并播放</p>' : task.status === 'paused' && !hasProgress ? '<p class="task-waiting">任务已暂停，随时可以继续</p>' : '';
+    return `<article class="task-row ${escape(task.status)}">
+      <div class="task-icon">${icon(task.status === 'completed' ? 'check-circle' : 'video')}</div>
+      <div class="task-body">
+        <div class="task-title-line"><h3>${escape(task.title || '等待解析课程名称')}</h3><span class="task-status ${escape(task.status)}">${escape(status)}</span></div>
+        <span class="task-url" title="${escape(safeSource(task.url || ''))}">${escape(safeSource(task.url || ''))}</span>
+        ${transfer}${note}${waiting}
+      </div>
+      <div class="task-actions">${actions}</div>
+    </article>`;
   }
   function renderTasks() {
     const tasks = snapshot?.tasks || [], matching = tasks.filter(taskMatches);
-    const signature = JSON.stringify([matching,filter,search,connected]);
+    const signature = JSON.stringify([matching,filter,search,connected,Boolean(snapshot?.auth?.opened),courseRecoveryNeeded()]);
     if (signature === renderedTasks) return;
     renderedTasks = signature;
     const focus = document.activeElement;
@@ -109,20 +168,27 @@
     $('#preference-workers').textContent = settings.segment_workers ?? '—';
     $('#preference-directory').textContent = settings.output_dir || '连接服务后显示';
     $('#preference-directory').title = settings.output_dir || '';
-    const browserOpen = auth.opened || ['ready','resolving'].includes(auth.state);
-    $('#auth-heading').textContent = browserOpen ? '课程浏览器已打开，可在官方页面完成登录' : '先登录，再开始你的课程归档';
-    $('#auth-description').textContent = browserOpen ? '如已完成登录，可批量添加课程链接。页面打开状态并不代表账号已通过验证。' : auth.state === 'unavailable' ? '当前服务未启用浏览器捕获。可安装浏览器依赖后登录，或手动导入已授权的媒体链接。' : '打开课程官方页面，使用微信或手动登录，保留你已有的课程访问权限。';
-    $('#auth-button-label').textContent = browserOpen ? '打开课程页面' : '登录课程账号';
-    $('#login-status').textContent = auth.message || '';
+    const browserOpen = Boolean(auth.opened);
+    const recovery = courseRecoveryNeeded();
+    const courseTransfers = tasks.filter(task => task.can_login && ['downloading', 'merging'].includes(task.status)).length;
+    $('#auth-heading').textContent = recovery ? '恢复课程连接，继续使用已有登录' : courseTransfers ? '课程会话可用，正在下载' : browserOpen ? '课程浏览器已连接，同店铺课程共用会话' : '连接一次课程账号，批量处理同店铺课程';
+    $('#auth-description').textContent = recovery ? '课程窗口连接需要恢复，无需为每门课重复登录。已有下载进度会保留。' : courseTransfers ? `已复用课程会话，正在处理 ${courseTransfers} 门课程。同店铺的其他课程可直接添加，无需逐课登录。` : browserOpen ? '同店铺课程共用此窗口。已在课程窗口登录后，可直接继续解析。' : '在独立课程窗口完成微信或手动登录，同一店铺只需登录一次。';
+    $('#auth-button-label').textContent = recovery ? '恢复课程连接' : browserOpen ? '管理课程会话' : '连接课程账号';
+    renderLoginState(auth);
     renderTasks();
   }
   function setConnected(value, error = '') {
+    const changed = connected !== value;
     connected = value;
     $('#connection-pill').classList.toggle('online',value);
     $('#connection-pill').classList.toggle('offline',!value);
     $('#connection-label').textContent = value ? '下载服务已连接' : '下载服务未连接';
     $('#connection-alert').hidden = value;
     if (error) $('#connection-error').textContent = error;
+    if (changed) {
+      renderTasks();
+      renderLoginState(snapshot?.auth || {});
+    }
   }
   async function poll() {
     if (pollBusy) return;
@@ -131,7 +197,79 @@
     catch (error) { setConnected(false,error.message); if (!initialized) renderTasks(); }
     finally { initialized = true; pollBusy = false; }
   }
-  function openDialog(id, trigger) {
+  function prepareLogin(task) {
+    const candidates = (snapshot?.tasks || []).filter(item => canLogin(item) && item.status !== 'completed');
+    const previous = loginTaskId;
+    $('#login-task').innerHTML = candidates.map(item => `<option value="${escape(item.id)}">${escape(item.title || '未命名课程')} · ${escape(safeSource(item.url))}</option>`).join('') + '<option value="">使用其他课程链接</option>';
+    $('#login-task-field').hidden = !candidates.length;
+    const chosen = task || candidates.find(item => item.id === previous) || candidates.find(item => item.status === 'needs_auth') || candidates[0];
+    $('#login-task').value = chosen?.id || '';
+    void selectLoginTask(chosen?.id || '');
+  }
+  async function selectLoginTask(identifier) {
+    const selection = ++loginSelectionVersion;
+    loginTaskId = identifier;
+    // A successful window from another course is not this selection's result.
+    loginOperationId = `selection-${selection}`;
+    latestLoginOperation = {state: 'idle', message: ''};
+    showError('login-error', '');
+    const task = (snapshot?.tasks || []).find(item => item.id === identifier);
+    $('#login-url').readOnly = Boolean(task);
+    $('#login-url').value = task?.url || lastCourseURL || '';
+    $('#login-manual').innerHTML = `${icon('link')}${task ? '手动填入此课程的播放链接' : '手动导入播放链接'}`;
+    updateLoginExternalLink();
+    renderLoginState(snapshot?.auth || {});
+    if (!task) return;
+    try {
+      const source = await api(`/api/tasks/${encodeURIComponent(identifier)}/source`);
+      if (selection !== loginSelectionVersion) return;
+      $('#login-url').value = source.url;
+      updateLoginExternalLink();
+    } catch (error) {
+      if (selection === loginSelectionVersion) showError('login-error', `读取课程链接失败：${error.message}。仍可使用此任务打开官方窗口。`);
+    }
+  }
+  function updateLoginExternalLink() {
+    const link = $('#login-external-link');
+    let url;
+    try {
+      url = new URL($('#login-url').value.trim());
+      if (url.protocol !== 'https:' || url.username || url.password || isMediaSource(url.href)) url = null;
+    } catch (_) { url = null; }
+    link.hidden = !url;
+    $('#login-external-hint').hidden = !url;
+    if (url) link.href = url.href;
+    else link.removeAttribute('href');
+  }
+  function renderLoginState(auth = {}) {
+    let operation = auth.login || auth;
+    const hasCurrentOperation = !loginOperationId || !operation.id || operation.id === loginOperationId;
+    if (hasCurrentOperation) latestLoginOperation = operation;
+    else if (latestLoginOperation) operation = latestLoginOperation;
+    const state = loginRequestPending ? 'opening' : operation.state;
+    const busy = state === 'opening';
+    const failed = state === 'error' || state === 'unavailable';
+    const ready = state === 'ready' || (!auth.login && auth.opened && state !== 'error');
+    const box = $('#login-launch-status');
+    box.classList.toggle('is-opening', busy);
+    box.classList.toggle('is-error', failed);
+    box.classList.toggle('is-ready', ready);
+    box.setAttribute('aria-busy', String(busy));
+    const title = busy ? '正在打开课程窗口…' : failed ? '课程窗口未能打开' : ready ? '课程窗口已打开' : !connected ? '请先连接下载服务' : '准备打开课程窗口';
+    const message = loginRequestPending ? '正在向下载服务请求打开独立 Chrome 窗口，请稍候。' : (busy || failed || ready) ? operation.message || auth.message || '' : '点击下方按钮后，在弹出的 Chrome 窗口中完成微信扫码或手动登录。';
+    $('#login-state-title').textContent = title;
+    $('#login-status').textContent = message;
+    $('#login-state-icon').innerHTML = icon(busy ? 'refresh' : failed ? 'alert-circle' : ready ? 'check-circle' : 'external-link');
+    $('#login-open-icon').innerHTML = icon(busy ? 'refresh' : 'external-link');
+    const openButton = $('#login-open-button');
+    openButton.disabled = busy || !connected;
+    openButton.setAttribute('aria-busy', String(busy));
+    $('#login-open-label').textContent = busy ? '正在打开…' : failed ? '重新打开课程窗口' : ready ? '再次打开课程窗口' : '打开课程登录窗口';
+    $('#login-continue').hidden = !loginTaskId;
+    $('#login-continue').disabled = !connected || busy;
+    $('#login-continue-label').textContent = '我已登录，继续待处理课程';
+  }
+  function openDialog(id, trigger, loginTask = null) {
     const dialog = $(`#${id}`);
     if (!dialog) return;
     openTrigger = trigger || document.activeElement;
@@ -142,9 +280,7 @@
       $('#setting-directory').value = snapshot.settings.output_dir;
     }
     if (id === 'connection-dialog') { $('#connection-url').value = connection.base; $('#connection-token').value = connection.token; }
-    if (id === 'login-dialog' && !$('#login-url').value) {
-      if (lastCourseURL) $('#login-url').value = lastCourseURL;
-    }
+    if (id === 'login-dialog') prepareLogin(loginTask);
     if (!dialog.open) dialog.showModal();
   }
   function closeDialog(dialog) { dialog?.close(); }
@@ -153,6 +289,8 @@
     dialog.addEventListener('click',e=>{ if (e.target === dialog) {const r = dialog.getBoundingClientRect();if(e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closeDialog(dialog);} });
   });
   document.addEventListener('click',e=>{
+    const menu = e.target.closest('.task-more');
+    $$('.task-more[open]').forEach(item => { if (item !== menu) item.open = false; });
     const open = e.target.closest('[data-open]');
     if (open) { e.preventDefault(); openDialog(open.dataset.open,open); return; }
     const close = e.target.closest('[data-close]');
@@ -164,6 +302,13 @@
     }
     const taskButtonEl = e.target.closest('[data-task-action]');
     if (taskButtonEl) void onTaskAction(taskButtonEl);
+  });
+  document.addEventListener('keydown', event => {
+    const openMenus = $$('.task-more[open]');
+    if (event.key === 'Escape' && openMenus.length) {
+      event.preventDefault();
+      openMenus.forEach(menu => { menu.open = false; });
+    }
   });
   function updateFilters() { $$('.filter').forEach(el => { const selected = el.dataset.filter === filter; el.classList.toggle('active',selected); el.setAttribute('aria-pressed',String(selected)); }); renderTasks(); }
   $$('.filter').forEach(el=>el.addEventListener('click',()=>{filter=el.dataset.filter;updateFilters();}));
@@ -212,11 +357,49 @@
     try{const state=await api('/api/state',{timeout:8000});snapshot=state;setConnected(true);renderState();try{localStorage.setItem(prefKey,JSON.stringify(connection));}catch(_){}closeDialog($('#connection-dialog'));notify('已连接下载服务');}
     catch(error){connection=previous;throw error;}
   },'connection-form-error');});
-  $('#login-form').addEventListener('submit',e=>{e.preventDefault();withButton(e.submitter,async()=>{
-    const result=await api('/api/auth/open',{method:'POST',body:{url:$('#login-url').value.trim()},timeout:30000});
-    $('#login-status').textContent=result.message || '课程窗口已打开，请在官方页面完成登录并播放课程。';
-    notify('已请求打开课程页面，请在下载设备上完成登录');await poll();
-  },'login-error');});
+  $('#login-task').addEventListener('change', event => { void selectLoginTask(event.target.value); });
+  $('#login-url').addEventListener('input', updateLoginExternalLink);
+  $('#login-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (loginRequestPending || $('#login-open-button').disabled) return;
+    showError('login-error', '');
+    loginRequestPending = true;
+    renderLoginState(snapshot?.auth || {});
+    try {
+      const body = loginTaskId ? {task_id: loginTaskId} : {url: $('#login-url').value.trim()};
+      const result = await api('/api/auth/open', {method: 'POST', body, timeout: 30000});
+      loginOperationId = result.login?.id || null;
+      if (snapshot) snapshot.auth = result;
+      loginRequestPending = false;
+      renderLoginState(result);
+      await poll();
+    } catch (error) {
+      loginRequestPending = false;
+      renderLoginState({login: {state: 'error', message: error.message}});
+      showError('login-error', error.message);
+    }
+  });
+  $('#login-continue').addEventListener('click', event => withButton(event.currentTarget, async () => {
+    if (!loginTaskId) return;
+    const result = await api('/api/auth/continue', {method: 'POST', body: {task_id: loginTaskId}});
+    closeDialog($('#login-dialog'));
+    await poll();
+    const count = Array.isArray(result.resumed) ? result.resumed.length : Number(result.resumed) || 0;
+    notify(count ? `已继续 ${count} 门同店铺课程，将共用已有会话解析` : '没有待恢复的同店铺课程，正在进行的任务会继续解析');
+  }, 'login-error'));
+  $('#login-manual').addEventListener('click', () => {
+    const task = (snapshot?.tasks || []).find(item => item.id === loginTaskId);
+    if (task && ACTIVE.includes(task.status)) {
+      showError('login-error', '此任务仍在运行。请先在队列中暂停，再更新播放链接。');
+      return;
+    }
+    closeDialog($('#login-dialog'));
+    if (task) {
+      refreshId = task.id;
+      $('#refresh-form').reset();
+      openDialog('refresh-dialog');
+    } else openDialog('import-dialog');
+  });
   $('#refresh-form').addEventListener('submit',e=>{e.preventDefault();withButton(e.submitter,async()=>{
     if(!refreshId)throw new Error('请选择需要更新链接的任务。');
     const body={media_url:$('#refresh-url').value.trim(),segment_reference:$('#refresh-segment').value.trim()};const referer=$('#refresh-referer').value.trim();if(referer)body.referer=referer;
@@ -237,11 +420,20 @@
   async function onTaskAction(button) {
     const task=(snapshot?.tasks||[]).find(t=>String(t.id)===button.dataset.taskId);if(!task)return;
     const action=button.dataset.taskAction;
+    if(action==='login'){openDialog('login-dialog',button,task);return;}
+    button.closest('.task-more')?.removeAttribute('open');
     if(action==='refresh'){refreshId=task.id;$('#refresh-form').reset();$('#refresh-referer').value=task.referer||'';openDialog('refresh-dialog',button);return;}
     if(action==='delete'&&!confirm(`移除「${task.title || '此课程'}」的任务记录？已下载的本地文件会保留。`))return;
     await withButton(button,async()=>{
       if(action==='copy'){if(!task.output_path)throw new Error('服务未返回文件路径。');if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(task.output_path);notify('本地文件路径已复制');}else{prompt('复制文件路径',task.output_path);}return;}
       if(action==='file'){await saveTaskFile(task);return;}
+      if(action==='continue-course'){
+        const result = await api('/api/auth/continue', {method: 'POST', body: {task_id: task.id}});
+        await poll();
+        const count = Array.isArray(result.resumed) ? result.resumed.length : Number(result.resumed) || 0;
+        notify(count ? `已继续 ${count} 门同店铺课程，正在复用课程会话解析` : '同店铺课程已在队列中');
+        return;
+      }
       if(action==='delete')await api(`/api/tasks/${encodeURIComponent(task.id)}`,{method:'DELETE'});
       else await api(`/api/tasks/${encodeURIComponent(task.id)}/${action}`,{method:'POST',body:{}});
       await poll();

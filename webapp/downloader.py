@@ -74,6 +74,62 @@ def stable_url(value: str) -> str:
     return parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
 
 
+def url_origin(value: str) -> tuple:
+    parsed = parse.urlsplit(value)
+    return (parsed.scheme.lower(), (parsed.hostname or "").lower().rstrip("."),
+            parsed.port or (443 if parsed.scheme.lower() == "https" else 80))
+
+
+def infer_segment_reference(entries, candidates, *, allow_private=False):
+    """Correlate observed requests with this playlist, never with an ad stream.
+
+    A wrapping playlist can live in a different CDN directory from its TS
+    resources. Successful requests from the same page supply that directory
+    and its authorization query, but only matching filenames count as evidence.
+    """
+    filenames = {parse.urlsplit(entry).path.rsplit("/", 1)[-1]
+                 for entry in entries if isinstance(entry, str)}
+    filenames.discard("")
+    groups = {}
+    for candidate in candidates if isinstance(candidates, (list, tuple)) else ():
+        try:
+            public_url(candidate, allow_private=allow_private)
+            parsed = parse.urlsplit(candidate)
+            filename = parsed.path.rsplit("/", 1)[-1]
+            if filename not in filenames:
+                continue
+            key = (url_origin(candidate), parsed.path.rsplit("/", 1)[0])
+            names, _latest = groups.get(key, (set(), None))
+            names.add(filename)
+            groups[key] = (names, candidate)
+        except (ValueError, TypeError):
+            continue
+    if not groups:
+        return None
+    best_score = max(len(names) for names, _reference in groups.values())
+    best = [reference for names, reference in groups.values() if len(names) == best_score]
+    if len(best) != 1:
+        raise DownloadError("无法唯一确定课程分片地址，请在课程窗口播放视频后重试，或填写实际播放的分片参考链接")
+    return best[0]
+
+
+def segment_url(playlist_url: str, entry: str, reference_url=None) -> str:
+    if not reference_url:
+        return parse.urljoin(playlist_url, entry)
+    reference, relative = parse.urlsplit(reference_url), parse.urlsplit(entry)
+    # Keep the observed signature's exact encoding. A playlist's own query
+    # parameters replace same-named reference parameters without re-encoding
+    # unrelated signed values or dropping blank values.
+    relative_keys = {parse.unquote_plus(part.split("=", 1)[0])
+                     for part in relative.query.split("&") if part}
+    query_parts = [part for part in reference.query.split("&")
+                   if part and parse.unquote_plus(part.split("=", 1)[0]) not in relative_keys]
+    if relative.query:
+        query_parts.append(relative.query)
+    path = reference.path.rsplit("/", 1)[0] + "/" + relative.path.rsplit("/", 1)[-1]
+    return parse.urlunsplit((reference.scheme, reference.netloc, path, "&".join(query_parts), ""))
+
+
 def atomic_json(path: Path, value) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
@@ -87,7 +143,13 @@ class _Redirect(request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         public_url(newurl, allow_private=self.allow_private, resolve=True)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None and url_origin(req.full_url) != url_origin(newurl):
+            for mapping in (redirected.headers, redirected.unredirected_hdrs):
+                for name in list(mapping):
+                    if name.lower() in {"cookie", "cookie2"}:
+                        del mapping[name]
+        return redirected
 
 
 class Downloader:
@@ -98,6 +160,7 @@ class Downloader:
         self.allow_private = allow_private
         self.opener = request.build_opener(_Redirect(allow_private))
         self.headers = {"User-Agent": "Mozilla/5.0"}
+        self.cookie_origin = None
         self.started = time.monotonic()
         self.new_bytes = 0
         self.progress_lock = threading.Lock()
@@ -109,12 +172,16 @@ class Downloader:
     def open(self, url, headers=None):
         self.check()
         public_url(url, allow_private=self.allow_private, resolve=True)
+        outbound = {**self.headers, **(headers or {})}
+        if self.cookie_origin != url_origin(url):
+            outbound = {key: value for key, value in outbound.items()
+                        if key.lower() not in {"cookie", "cookie2"}}
         try:
-            return self.opener.open(request.Request(url, headers={**self.headers, **(headers or {})}), timeout=20)
+            return self.opener.open(request.Request(url, headers=outbound), timeout=20)
         except error.HTTPError as exc:
             if exc.code in (401, 403):
                 exc.close()
-                raise NeedsAuth("播放链接已失效或尚未登录，请刷新链接后继续；已下载内容会保留") from None
+                raise NeedsAuth("播放请求授权未通过，请重新解析课程播放地址后继续；已下载内容会保留") from None
             raise
 
     def fetch(self, url, limit=64 * 1024 * 1024):
@@ -148,9 +215,10 @@ class Downloader:
     def run(self, media: dict, directory: Path, title: str, workers: int = 4) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
         self.headers["Referer"] = media.get("referer", media["media_url"])
-        for key in ("User-Agent", "Referer", "Cookie"):
+        self.cookie_origin = url_origin(media["media_url"])
+        for key in ("User-Agent", "Referer", "Origin", "Cookie"):
             value = (media.get("headers") or {}).get(key)
-            if value and "\r" not in value and "\n" not in value:
+            if isinstance(value, str) and value and not any(ord(character) < 32 or ord(character) == 127 for character in value):
                 self.headers[key] = value
         output = directory / f"{safe_name(title)}.mp4"
         if output.exists():
@@ -278,6 +346,9 @@ class Downloader:
             raise DownloadError("此视频使用加密媒体；本工具仅支持普通未加密回放")
         if any(line.startswith(("#EXT-X-MAP:", "#EXT-X-BYTERANGE:")) for line in lines):
             raise DownloadError("此回放不是普通 TS 分片，暂不支持该封装方式")
+        reference_url = media.get("segment_reference") or infer_segment_reference(
+            [line for line in lines if line and not line.startswith("#")],
+            media.get("segment_candidates", []), allow_private=self.allow_private)
         segments = []
         seconds = None
         for line in lines:
@@ -291,16 +362,7 @@ class Downloader:
             elif line and not line.startswith("#"):
                 if seconds is None:
                     raise DownloadError("播放列表缺少分片时长")
-                target = parse.urljoin(url, line)
-                reference_url = media.get("segment_reference")
-                if reference_url:
-                    reference = parse.urlsplit(reference_url)
-                    relative = parse.urlsplit(line)
-                    query = dict(parse.parse_qsl(reference.query))
-                    query.update(parse.parse_qsl(relative.query))
-                    target = parse.urlunsplit((reference.scheme, reference.netloc,
-                                              reference.path.rsplit("/", 1)[0] + "/" + relative.path.rsplit("/", 1)[-1],
-                                              parse.urlencode(query), ""))
+                target = segment_url(url, line, reference_url)
                 public_url(target, allow_private=self.allow_private)
                 segments.append((target, seconds))
                 seconds = None
@@ -312,7 +374,8 @@ class Downloader:
         cache = output.parent / ".replay-parts"
         cache.mkdir(exist_ok=True)
         identity_file = cache / "identity.txt"
-        if identity_file.exists() and identity_file.read_text().strip() != identity:
+        if (identity_file.exists() and identity_file.read_text().strip() != identity
+                and any(cache.glob("segment-*.ts"))):
             raise DownloadError("更新链接与已有分片不匹配；请使用同一视频的新播放链接")
         identity_file.write_text(identity + "\n", encoding="utf-8")
         total_bytes = completed = reused = 0

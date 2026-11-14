@@ -14,6 +14,7 @@ from webapp import browser
 
 
 COURSE = "https://example.xiaoe-tech.com/detail/course?invite=private-value"
+SHARE = "https://zg371.xetslk.com/sl/3a40ht?invite=private-value"
 PLAYLIST = "https://media.example.com/course/720p/index.m3u8?sign=private-value"
 SEGMENT = "https://media.example.com/course/720p/part-1.ts?sign=private-value"
 
@@ -26,9 +27,9 @@ class Clock:
         return self.value
 
 
-def response(url, *, status=200, content_type="application/octet-stream", resource_type="media"):
+def response(url, *, status=200, content_type="application/octet-stream", resource_type="media", request_headers=None):
     return SimpleNamespace(url=url, status=status, headers={"content-type": content_type},
-                           request=SimpleNamespace(resource_type=resource_type))
+                           request=SimpleNamespace(resource_type=resource_type, all_headers=lambda: request_headers or {}))
 
 
 class Page:
@@ -38,6 +39,8 @@ class Page:
         self.on_wait = on_wait
         self.listeners = defaultdict(list)
         self.closed = False
+        self.url = ""
+        self.main_frame = SimpleNamespace()
 
     def on(self, event, callback):
         self.listeners[event].append(callback)
@@ -46,6 +49,7 @@ class Page:
         self.listeners[event].remove(callback)
 
     def goto(self, *args, **kwargs):
+        self.url = self.url or args[0]
         for item in self.responses:
             for callback in self.listeners["response"]:
                 callback(item)
@@ -124,6 +128,205 @@ class BrowserTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 browser.validate_course_url(url)
 
+    def test_official_short_shares_are_accepted_but_lookalikes_are_rejected(self):
+        self.assertEqual(browser.validate_course_url(SHARE), SHARE)
+        for url in ("https://xetslk.com.evil.test/sl/3a40ht", "https://xetslk.com@evil.test/sl/3a40ht",
+                    "http://zg371.xetslk.com/sl/3a40ht", "https://[", "https://zg371.xetslk.com:wrong/sl/a"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                browser.validate_course_url(url)
+
+    def test_short_share_uses_actual_official_redirect_as_media_referer(self):
+        clock = Clock()
+        page = Page(clock, [response(PLAYLIST)])
+        page.url = COURSE
+        with patch.object(self.service, "_new_page", return_value=page), \
+                patch.object(browser.time, "monotonic", clock.monotonic):
+            result = self.service._resolve(SHARE, threading.Event())
+        self.assertEqual(result["referer"], COURSE)
+        self.assertNotIn("private-value", json.dumps(self.service.status()))
+
+    def test_share_cannot_supply_media_from_an_unrecognized_redirect_page(self):
+        clock = Clock()
+        page = Page(clock, [response(PLAYLIST)])
+        page.url = "https://unrelated.example.net/course"
+        with patch.object(self.service, "_new_page", return_value=page), \
+                patch.object(browser.time, "monotonic", clock.monotonic):
+            with self.assertRaisesRegex(RuntimeError, "跳转到了未支持"):
+                self.service._resolve(SHARE, threading.Event())
+
+    def test_explicit_login_preempts_playback_wait_and_queued_resolutions(self):
+        waiting, release, login_opened = threading.Event(), threading.Event(), threading.Event()
+        clock = Clock()
+        order = []
+
+        def on_wait():
+            waiting.set()
+            release.wait(timeout=2)
+
+        resolving_page = Page(clock, on_wait=on_wait)
+        login_page = Page(clock)
+        login_page.bring_to_front = lambda: (order.append("login"), login_opened.set())
+        with patch.object(self.service, "_new_page", side_effect=[resolving_page, login_page]):
+            resolving = self.service._submit(self.service._resolve, COURSE, threading.Event())
+            self.assertTrue(waiting.wait(timeout=2))
+            queued = self.service._submit(lambda: order.append("queued"))
+            status = self.service.open_login(SHARE)
+            self.assertEqual(status["login"]["state"], "opening")
+            release.set()
+            with self.assertRaisesRegex(RuntimeError, "请先在课程窗口完成登录"):
+                resolving.result(timeout=2)
+            self.assertTrue(login_opened.wait(timeout=2))
+            self.service._login_future.result(timeout=2)
+            queued.result(timeout=2)
+        self.assertEqual(order, ["login", "queued"])
+        self.assertEqual(self.service.status()["login"]["state"], "ready")
+        self.assertIsNone(self.service.status()["authenticated"])
+
+    def test_login_window_holds_course_resolution_until_explicit_continue(self):
+        page = Page(Clock())
+        with patch.object(self.service, "_new_page", return_value=page):
+            self.service.open_login(COURSE)
+            self.service._login_future.result(timeout=2)
+        self.assertTrue(self.service.status()["login"]["waiting_for_user"])
+        with patch.object(self.service, "_new_page") as new_page:
+            with self.assertRaisesRegex(RuntimeError, "请先在课程窗口完成登录"):
+                self.service.resolve(SHARE, threading.Event())
+        new_page.assert_not_called()
+        self.service.continue_after_login()
+        self.assertFalse(self.service.status()["login"]["waiting_for_user"])
+        with patch.object(self.service, "_resolve", return_value={"media_url": PLAYLIST}):
+            self.assertEqual(self.service.resolve(COURSE, threading.Event()), {"media_url": PLAYLIST})
+
+    def test_old_queued_resolution_cannot_steal_focus_after_continue(self):
+        page = Page(Clock())
+        with patch.object(self.service, "_new_page", return_value=page):
+            self.service.open_login(COURSE)
+            self.service._login_future.result(timeout=2)
+        self.service.continue_after_login()
+        with patch.object(self.service, "_new_page") as new_page:
+            with self.assertRaisesRegex(RuntimeError, "请先在课程窗口完成登录"):
+                self.service._resolve(SHARE, threading.Event(), "old-login-generation")
+        new_page.assert_not_called()
+
+    def test_repeated_login_reuses_open_tab_and_failure_reports_operation_error(self):
+        page = Page(Clock())
+        with patch.object(self.service, "_new_page", return_value=page) as new_page:
+            self.service.open_login(COURSE)
+            self.service._login_future.result(timeout=2)
+            self.service.open_login(COURSE)
+            self.service._login_future.result(timeout=2)
+        new_page.assert_called_once()
+        self.assertEqual(self.service.status()["login"]["state"], "ready")
+        self.assertNotIn("private-value", json.dumps(self.service.status()))
+
+        page.closed = True
+        with patch.object(self.service, "_new_page", side_effect=RuntimeError("无法启动课程浏览器")):
+            self.service.open_login(SHARE)
+            with self.assertRaisesRegex(RuntimeError, "无法启动"):
+                self.service._login_future.result(timeout=2)
+        status = self.service.status()
+        self.assertEqual(status["login"]["state"], "error")
+        self.assertEqual(status["state"], "error")
+        self.assertIn("无法启动", status["login"]["message"])
+
+    def test_login_navigation_exposes_current_page_and_title_without_signed_queries(self):
+        page = Page(Clock())
+        page.url = COURSE
+        with patch.object(self.service, "_new_page", return_value=page):
+            self.service.open_login(SHARE)
+            self.service._login_future.result(timeout=2)
+        status = self.service.status()["login"]
+        self.assertEqual(status["url"], browser.public_url(SHARE))
+        self.assertEqual(status["current_url"], browser.public_url(COURSE))
+        self.assertEqual(status["title"], "测试课程")
+        page.url = "https://open.weixin.qq.com/connect/qrconnect?appid=private-value#private-value"
+        page.title = lambda: "微信登录\n"
+        for callback in page.listeners["framenavigated"]:
+            callback(page.main_frame)
+        for callback in page.listeners["domcontentloaded"]:
+            callback()
+        status = self.service.status()
+        self.assertEqual(status["login"]["current_url"], "https://open.weixin.qq.com/connect/qrconnect")
+        self.assertEqual(status["login"]["title"], "微信登录")
+        self.assertNotIn("private-value", json.dumps(status))
+        self.assertIsNone(status["authenticated"])
+
+    def test_browser_error_and_blank_pages_never_report_login_ready(self):
+        for target in ("chrome-error://chromewebdata/", "about:blank"):
+            with self.subTest(target=target):
+                self.service._login_page = None
+                page = Page(Clock())
+                page.url = target
+                with patch.object(self.service, "_new_page", return_value=page):
+                    self.service.open_login(COURSE)
+                    self.service._login_future.result(timeout=2)
+                status = self.service.status()["login"]
+                self.assertEqual(status["state"], "error")
+                self.assertIn("未能加载", status["message"])
+                self.assertEqual(status["current_url"], target)
+
+    def test_later_main_document_network_failure_is_reported_but_assets_do_not_fail_login(self):
+        page = Page(Clock())
+        with patch.object(self.service, "_new_page", return_value=page):
+            self.service.open_login(COURSE)
+            self.service._login_future.result(timeout=2)
+        asset = SimpleNamespace(is_navigation_request=lambda: False, frame=page.main_frame)
+        for callback in page.listeners["requestfailed"]:
+            callback(asset)
+        self.assertEqual(self.service.status()["login"]["state"], "ready")
+        document = SimpleNamespace(is_navigation_request=lambda: True, frame=page.main_frame)
+        for callback in page.listeners["requestfailed"]:
+            callback(document)
+        self.assertEqual(self.service.status()["login"]["state"], "error")
+        self.assertIn("连接失败", self.service.status()["login"]["message"])
+
+    def test_closing_one_tab_does_not_lose_context_or_launch_a_locked_profile(self):
+        clock = Clock()
+        context = Context()
+        initial_tab, course_tab = Page(clock), Page(clock)
+        context.pages = [initial_tab, course_tab]
+        self.service._context = context
+        self.service._opened = True
+        self.service._pages = [initial_tab, course_tab]
+        self.service._login_page = course_tab
+        self.service._login_page_source = COURSE
+        course_tab.url = COURSE
+
+        def closing_wait(_milliseconds):
+            initial_tab.closed = True
+            raise RuntimeError("Target page has been closed")
+
+        initial_tab.wait_for_timeout = closing_wait
+        with patch.object(course_tab, "wait_for_timeout", wraps=course_tab.wait_for_timeout) as pumped:
+            self.service._pump_context()
+        pumped.assert_called_once_with(50)
+        self.assertIs(self.service._context, context)
+        self.assertTrue(self.service.status()["opened"])
+        with patch.object(self.service, "_new_page", side_effect=AssertionError("Must reuse the live profile")):
+            self.service.open_login(COURSE)
+            self.service._login_future.result(timeout=2)
+        self.assertIs(self.service._context, context)
+        self.assertEqual(self.service.status()["login"]["state"], "ready")
+
+    def test_disconnected_browser_is_cleared_but_errors_keep_auth_status_consistent(self):
+        context = Context()
+        context.connected = False
+        self.service._context = context
+        self.service._opened = True
+        self.service._pump_context()
+        self.assertIsNone(self.service._context)
+        self.assertFalse(self.service.status()["opened"])
+        self.assertEqual(self.service.status()["state"], "idle")
+        self.assertEqual(self.service.status()["login"]["state"], "idle")
+
+        def unavailable():
+            raise RuntimeError("无法启动登录浏览器")
+
+        with self.assertRaisesRegex(RuntimeError, "无法启动"):
+            self.service._submit(unavailable).result(timeout=2)
+        self.assertEqual(self.service.status()["state"], "error")
+        self.assertEqual(self.service.status()["login"]["state"], "error")
+
     def test_system_browser_fallback_does_not_claim_authenticated_session(self):
         with patch.object(browser.BrowserService, "_installed", return_value=False), \
                 patch.object(browser.webbrowser, "open", return_value=True) as opened:
@@ -156,6 +359,43 @@ class BrowserTests(unittest.TestCase):
             with self.subTest(segment=segment):
                 result = self.run_capture([response(PLAYLIST), response(segment)])
                 self.assertNotIn("segment_reference", result)
+
+    def test_only_selected_successful_media_request_supplies_private_authorized_headers(self):
+        result = self.run_capture([
+            response(PLAYLIST, request_headers={"user-agent": "Player UA", "referer": COURSE,
+                     "origin": "https://example.xiaoe-tech.com", "cookie": "session=private-cookie",
+                     "authorization": "must-not-copy", "x-irrelevant": "must-not-copy"}),
+            response(SEGMENT),
+            response("https://other.example.net/preview.mp4", request_headers={"cookie": "wrong-preview-cookie"}),
+            response("https://other.example.net/blocked.m3u8", status=403, request_headers={"cookie": "wrong-denied-cookie"}),
+        ])
+        self.assertEqual(result["headers"], {"User-Agent": "Player UA", "Referer": COURSE,
+                         "Origin": "https://example.xiaoe-tech.com", "Cookie": "session=private-cookie"})
+        self.assertEqual(result["referer"], COURSE)
+        self.assertNotIn("Cookie", json.dumps(self.service.status()))
+        self.assertNotIn("private-cookie", json.dumps(self.service.status()))
+
+    def test_delayed_signed_ts_from_other_cdn_is_available_for_playlist_correlation(self):
+        clock = Clock()
+        observed = "https://segments.example.net/app/video/part-1.ts?sign=private-ts"
+        page = Page(clock, [response(PLAYLIST)])
+        delivered = False
+
+        def on_wait():
+            nonlocal delivered
+            if not delivered and clock.value >= 103:
+                delivered = True
+                for callback in page.listeners["response"]:
+                    callback(response(observed))
+
+        page.on_wait = on_wait
+        with patch.object(self.service, "_new_page", return_value=page), \
+                patch.object(browser.time, "monotonic", clock.monotonic):
+            result = self.service._resolve(COURSE, threading.Event())
+        self.assertTrue(delivered)
+        self.assertEqual(result["segment_candidates"], [observed])
+        self.assertNotIn("segment_reference", result)
+        self.assertNotIn("private-ts", json.dumps(self.service.status()))
 
     def test_successful_mp4_media_response_is_supported(self):
         media = "https://media.example.com/lesson.mp4?sign=private-value"
@@ -218,9 +458,13 @@ class BrowserTests(unittest.TestCase):
             first = self.service._ensure_context()
             self.assertTrue(self.service.status()["opened"])
             self.assertIsNone(self.service.status()["authenticated"])
+            self.service._login.update(state="ready", message="课程窗口已打开")
+            self.service._login_hold = True
             first.close()
             self.assertFalse(self.service.status()["opened"])
             self.assertEqual(self.service.status()["state"], "idle")
+            self.assertEqual(self.service.status()["login"]["state"], "idle")
+            self.assertFalse(self.service.status()["login"]["waiting_for_user"])
             second = self.service._ensure_context()
             self.assertIsNot(second, first)
         self.assertEqual(len(launches), 2)

@@ -61,6 +61,89 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(task["url"], "https://a.example/lesson")
         self.assertNotIn("media_url", task)
 
+    def test_course_login_preserves_query_without_exposing_media_credentials(self):
+        manager = self.manager(start=False)
+        course_url = "https://app123.h5.xiaoeknow.com/course?resource_id=lesson-123&channel=wechat"
+        task = manager.add({"urls": [course_url]})["added"][0]
+        self.assertNotIn("resource_id", task["url"])
+        self.assertTrue(task["can_login"])
+        self.assertEqual(manager.course_source(task["id"]), course_url)
+        media = manager.add({"urls": ["https://media.example/video.mp4?signature=private"]})["added"][0]
+        self.assertFalse(media["can_login"])
+        with self.assertRaises(ValueError):
+            manager.course_source(media["id"])
+        manager.tasks[task["id"]].update(status="needs_auth", error="登录和自动解析需要 HTTPS 小鹅通官方课程链接；其他域名请手动导入播放链接")
+        display = manager.public_task(manager.tasks[task["id"]])
+        self.assertEqual(display["error_code"], "login_required")
+        self.assertNotIn("其他域名", display["error"])
+
+    def test_unsupported_course_is_not_reported_as_missing_login(self):
+        manager = self.manager(start=False)
+        task = manager.add({"urls": ["https://unknown.example/course"]})["added"][0]
+        with patch.object(manager.browser, "resolve", side_effect=ValueError("不支持此课程域名")):
+            manager._run(task["id"], threading.Event())
+        display = manager.state()["tasks"][0]
+        self.assertEqual(display["status"], "error")
+        self.assertEqual(display["error_code"], "unsupported_url")
+
+    def test_login_hold_releases_only_on_new_task_or_explicit_continue(self):
+        manager = self.manager(start=False)
+        with patch.object(manager.browser, "continue_after_login", create=True) as release:
+            task = manager.add({"urls": ["https://app123.h5.xiaoeknow.com/course"]})["added"][0]
+            release.assert_called_once_with()
+            release.reset_mock()
+            manager.add({"urls": ["https://app123.h5.xiaoeknow.com/course"]})
+            manager.state()
+            manager.action(task["id"], "pause")
+            release.assert_not_called()
+            manager.action(task["id"], "resume")
+            release.assert_called_once_with()
+
+    def test_one_shop_login_continues_pending_courses_without_other_tasks(self):
+        manager = self.manager(start=False)
+        sources = ["https://zg371.xetslk.com/sl/first", "https://zg371.xetslk.com/sl/second",
+                   "https://other.xetslk.com/sl/third", "https://zg371.xetslk.com/sl/paused"]
+        tasks = manager.add({"urls": sources})["added"]
+        for task in tasks:
+            manager.tasks[task["id"]].update(status="needs_auth", error="请登录课程")
+        manager.tasks[tasks[3]["id"]]["status"] = "paused"
+        with patch.object(manager.browser, "open_login") as opened:
+            result = manager.continue_login_tasks(tasks[0]["id"])
+            opened.assert_not_called()
+        self.assertEqual({task["id"] for task in result["resumed"]}, {tasks[0]["id"], tasks[1]["id"]})
+        self.assertEqual(manager.tasks[tasks[2]["id"]]["status"], "needs_auth")
+        self.assertEqual(manager.tasks[tasks[3]["id"]]["status"], "paused")
+
+    def test_player_segment_signatures_reach_downloader_but_not_public_state(self):
+        received = []
+
+        class CaptureDownload:
+            def __init__(self, *_):
+                pass
+
+            def run(self, media, directory, title, workers):
+                received.append(media)
+                directory.mkdir(parents=True, exist_ok=True)
+                output = directory / "fixture.mp4"
+                output.write_bytes(b"fixture")
+                return output
+
+        manager = self.manager(start=False, downloader_factory=CaptureDownload)
+        task = manager.add({"urls": ["https://zg371.xetslk.com/sl/first"]})["added"][0]
+        resolved = {"media_url":"https://cdn.example/confusion_index/video.m3u8?sign=playlist-secret",
+                    "referer":"https://app123.h5.xiaoeknow.com/course",
+                    "segment_candidates":["https://cdn.example/real-video/0.ts?sign=segment-secret"],
+                    "headers":{"Cookie":"session=private-cookie", "Origin":"https://app123.h5.xiaoeknow.com"}}
+        with patch.object(manager.browser, "resolve", return_value=resolved):
+            manager._run(task["id"], threading.Event())
+        self.assertEqual(received[0]["segment_candidates"], resolved["segment_candidates"])
+        public = json.dumps(manager.state())
+        for private in ("playlist-secret", "segment-secret", "private-cookie", "segment_candidates"):
+            self.assertNotIn(private, public)
+        manager.tasks[task["id"]]["status"] = "needs_auth"
+        manager.action(task["id"], "retry")
+        self.assertNotIn("segment_candidates", manager.tasks[task["id"]])
+
     def test_restart_recovers_active_and_queued_tasks_as_paused(self):
         manager = self.manager(start=False)
         result = manager.add({"urls": ["https://a.example/lesson1", "https://a.example/lesson2"]})
@@ -366,6 +449,38 @@ class ApiTests(unittest.TestCase):
         status, headers, _ = self.request("OPTIONS", "/api/tasks", headers={"Origin": "https://desk.example.com"})
         self.assertEqual(status, 204)
         self.assertEqual(headers["Access-Control-Allow-Private-Network"], "true")
+
+    def test_task_login_and_source_use_original_course_url_with_api_protection(self):
+        course_url = "https://app123.h5.xiaoeknow.com/course?resource_id=lesson-123"
+        task = self.manager.add({"urls": [course_url]})["added"][0]
+        path = f"/api/tasks/{task['id']}/source"
+        self.assertEqual(self.request("GET", path, headers={"X-API-Token": ""})[0], 401)
+        status, _, body = self.request("GET", path)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["url"], course_url)
+        with patch.object(self.browser, "open_login", wraps=self.browser.open_login) as opened:
+            self.assertEqual(self.request("POST", "/api/auth/open", {"task_id": task["id"]})[0], 200)
+            opened.assert_called_once_with(course_url)
+        self.assertEqual(self.request("POST", "/api/auth/open", {"task_id": "0" * 16})[0], 404)
+        self.assertEqual(self.request("POST", "/api/auth/open", {})[0], 400)
+        media = self.manager.add({"urls": ["https://media.example/video.mp4?signature=private"]})["added"][0]
+        self.assertEqual(self.request("GET", f"/api/tasks/{media['id']}/source")[0], 400)
+
+    def test_browser_recovery_is_shared_and_continue_reuses_one_shop_session(self):
+        tasks = self.manager.add({"urls": ["https://zg371.xetslk.com/sl/first", "https://zg371.xetslk.com/sl/second"]})["added"]
+        self.manager.tasks[tasks[0]["id"]].update(status="needs_auth", error="无法启动登录浏览器")
+        self.manager.tasks[tasks[1]["id"]].update(status="needs_auth", error="请登录课程")
+        with patch.object(self.browser, "status", return_value={"state":"error", "opened":False, "available":True, "login":{"state":"error"}}):
+            status, _, body = self.request("GET", "/api/state")
+        snapshot = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(snapshot["auth"]["recovery_needed"])
+        self.assertEqual({task["error_code"] for task in snapshot["tasks"]}, {"browser_connection"})
+        with patch.object(self.browser, "open_login") as opened:
+            status, _, body = self.request("POST", "/api/auth/continue", {"task_id":tasks[0]["id"]})
+            opened.assert_not_called()
+        self.assertEqual(status, 200)
+        self.assertEqual(len(json.loads(body)["resumed"]), 2)
 
     def test_protected_tunnel_host_and_unprotected_rebinding_host(self):
         self.assertEqual(self.request("GET", "/api/state", headers={"Host": "course-tunnel.example.com"})[0], 200)
