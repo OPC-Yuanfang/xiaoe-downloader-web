@@ -76,17 +76,13 @@
   function pendingCourse(task) {
     return canLogin(task) && (task.status === 'needs_auth' || ['browser_unavailable', 'browser_connection'].includes(task.error_code));
   }
-  function courseRecoveryNeeded() {
-    const auth = snapshot?.auth || {};
-    return auth.recovery_needed === true || (!auth.opened && (auth.available === false || (snapshot?.tasks || []).some(task => pendingCourse(task) && ['browser_unavailable', 'browser_connection'].includes(task.error_code))));
-  }
   function taskButton(task, action, label, name, primary = false) {
     return `<button class="button${primary ? ' primary' : ''}" data-task-action="${action}" data-task-id="${escape(task.id)}"${connected ? '' : ' disabled'}>${icon(name)}${label}</button>`;
   }
   function taskProblem(task) {
     if (task.error_code === 'unsupported_url') return '请检查课程链接，或补充可播放的媒体地址。';
-    if (pendingCourse(task) && courseRecoveryNeeded()) return '课程浏览器连接已中断，恢复后可复用已有登录资料。';
-    if (task.status === 'needs_auth' && canLogin(task)) return snapshot?.auth?.opened ? '使用同店铺的已有会话继续解析，无需为此课程单独登录。' : '同一店铺只需连接一次，课程共用登录会话。';
+    if (pendingCourse(task) && ['browser_unavailable','browser_connection'].includes(task.error_code)) return '读取课程页面失败，请重试；已有登录信息会自动复用。';
+    if (task.status === 'needs_auth' && canLogin(task)) return '此链接需要登录或重新读取播放地址，登录后重试即可。';
     if (task.status === 'needs_auth') return '播放链接可能已过期，请更新同一视频的播放地址。';
     if (task.status === 'error') return '下载未完成，可以重试或更新播放链接。';
     return '';
@@ -95,7 +91,7 @@
     const progress = Math.min(100, Math.max(0, Number(task.progress) || 0));
     let status = STATUS[task.status] || task.status || '等待下载';
     if (task.error_code === 'unsupported_url') status = '链接待检查';
-    if (pendingCourse(task)) status = courseRecoveryNeeded() ? '课程连接待恢复' : '等待解析课程';
+    if (pendingCourse(task)) status = ['browser_unavailable','browser_connection'].includes(task.error_code) ? '读取页面失败' : '需要登录或重试';
     const bytes = `${formatBytes(task.downloaded_bytes).text}${task.total_bytes ? ` / ${formatBytes(task.total_bytes).text}` : ''}`;
     const speed = Number(task.speed || task.speed_bytes || 0);
     const hasProgress = progress > 0 || Number(task.downloaded_bytes) > 0;
@@ -107,12 +103,11 @@
     const primaryRefresh = task.error_code === 'unsupported_url' || (task.status === 'needs_auth' && !canLogin(task));
     if (primaryRefresh) actions += taskButton(task,'refresh','更新播放链接','link',true);
     else if (pendingCourse(task)) {
-      const recovery = courseRecoveryNeeded();
-      const existingSession = snapshot?.auth?.opened;
-      actions += taskButton(task, !recovery && existingSession ? 'continue-course' : 'login', recovery ? '恢复课程连接' : existingSession ? '继续解析' : '连接课程账号', recovery ? 'refresh' : existingSession ? 'play' : 'user-check', true);
+      actions += taskButton(task,'retry','重试','refresh',true);
+      actions += taskButton(task,'login','登录','user-check');
     }
     else if (task.status === 'error') actions += taskButton(task,'retry','重试','refresh',true);
-    if (task.status === 'completed') actions += taskButton(task,'file','另存文件','download');
+    if (task.status === 'completed') actions += taskButton(task,'reveal','打开所在文件夹','folder',true);
 
     let menu = '';
     if (ATTENTION.includes(task.status) && !primaryRefresh) menu += taskButton(task,'refresh','更新播放链接','link');
@@ -126,7 +121,7 @@
         <div class="task-meta"><span>${escape(bytes)}${speed && task.status === 'downloading' ? ` · ${formatBytes(speed).text}/s` : ''}</span><span>${progress.toFixed(1)}%</span></div>
       </div>` : '';
     const note = problem ? `<div class="task-problem"><span>${icon('info')}</span><p>${escape(problem)}</p>${task.error ? `<details class="task-error-details"><summary>详情</summary><p>${escape(task.error)}</p></details>` : ''}</div>` : '';
-    const waiting = task.status === 'queued' ? '<p class="task-waiting">等待下载名额，轮到后会自动开始</p>' : task.status === 'resolving' ? '<p class="task-waiting">正在课程窗口获取播放地址，需要时请完成登录并播放</p>' : task.status === 'paused' && !hasProgress ? '<p class="task-waiting">任务已暂停，随时可以继续</p>' : '';
+    const waiting = task.status === 'queued' ? '<p class="task-waiting">等待下载名额，轮到后会自动开始</p>' : task.status === 'resolving' ? '<p class="task-waiting">正在读取课程链接，自动复用已有登录信息</p>' : task.status === 'paused' && !hasProgress ? '<p class="task-waiting">任务已暂停，随时可以继续</p>' : '';
     return `<article class="task-row ${escape(task.status)}">
       <div class="task-icon">${icon(task.status === 'completed' ? 'check-circle' : 'video')}</div>
       <div class="task-body">
@@ -139,7 +134,7 @@
   }
   function renderTasks() {
     const tasks = snapshot?.tasks || [], matching = tasks.filter(taskMatches);
-    const signature = JSON.stringify([matching,filter,search,connected,Boolean(snapshot?.auth?.opened),courseRecoveryNeeded()]);
+    const signature = JSON.stringify([matching,filter,search,connected]);
     if (signature === renderedTasks) return;
     renderedTasks = signature;
     const focus = document.activeElement;
@@ -168,12 +163,11 @@
     $('#preference-workers').textContent = settings.segment_workers ?? '—';
     $('#preference-directory').textContent = settings.output_dir || '连接服务后显示';
     $('#preference-directory').title = settings.output_dir || '';
-    const browserOpen = Boolean(auth.opened);
-    const recovery = courseRecoveryNeeded();
-    const courseTransfers = tasks.filter(task => task.can_login && ['downloading', 'merging'].includes(task.status)).length;
-    $('#auth-heading').textContent = recovery ? '恢复课程连接，继续使用已有登录' : courseTransfers ? '课程会话可用，正在下载' : browserOpen ? '课程浏览器已连接，同店铺课程共用会话' : '连接一次课程账号，批量处理同店铺课程';
-    $('#auth-description').textContent = recovery ? '课程窗口连接需要恢复，无需为每门课重复登录。已有下载进度会保留。' : courseTransfers ? `已复用课程会话，正在处理 ${courseTransfers} 门课程。同店铺的其他课程可直接添加，无需逐课登录。` : browserOpen ? '同店铺课程共用此窗口。已在课程窗口登录后，可直接继续解析。' : '在独立课程窗口完成微信或手动登录，同一店铺只需登录一次。';
-    $('#auth-button-label').textContent = recovery ? '恢复课程连接' : browserOpen ? '管理课程会话' : '连接课程账号';
+    const needsLogin = tasks.filter(task => task.status === 'needs_auth' && canLogin(task));
+    $('.auth-banner').hidden = !needsLogin.length;
+    $('#auth-heading').textContent = '部分链接需要登录或重试';
+    $('#auth-description').textContent = '已有登录会自动复用。需要登录时，打开对应课程页面完成登录即可。';
+    $('#auth-button-label').textContent = '登录';
     renderLoginState(auth);
     renderTasks();
   }
@@ -267,7 +261,7 @@
     $('#login-open-label').textContent = busy ? '正在打开…' : failed ? '重新打开课程窗口' : ready ? '再次打开课程窗口' : '打开课程登录窗口';
     $('#login-continue').hidden = !loginTaskId;
     $('#login-continue').disabled = !connected || busy;
-    $('#login-continue-label').textContent = '我已登录，继续待处理课程';
+    $('#login-continue-label').textContent = '已登录，重试此链接';
   }
   function openDialog(id, trigger, loginTask = null) {
     const dialog = $(`#${id}`);
@@ -381,11 +375,10 @@
   });
   $('#login-continue').addEventListener('click', event => withButton(event.currentTarget, async () => {
     if (!loginTaskId) return;
-    const result = await api('/api/auth/continue', {method: 'POST', body: {task_id: loginTaskId}});
+    await api(`/api/tasks/${encodeURIComponent(loginTaskId)}/retry`, {method:'POST',body:{}});
     closeDialog($('#login-dialog'));
     await poll();
-    const count = Array.isArray(result.resumed) ? result.resumed.length : Number(result.resumed) || 0;
-    notify(count ? `已继续 ${count} 门同店铺课程，将共用已有会话解析` : '没有待恢复的同店铺课程，正在进行的任务会继续解析');
+    notify('正在重新读取此链接，已有登录会自动复用');
   }, 'login-error'));
   $('#login-manual').addEventListener('click', () => {
     const task = (snapshot?.tasks || []).find(item => item.id === loginTaskId);
@@ -405,18 +398,6 @@
     const body={media_url:$('#refresh-url').value.trim(),segment_reference:$('#refresh-segment').value.trim()};const referer=$('#refresh-referer').value.trim();if(referer)body.referer=referer;
     await api(`/api/tasks/${encodeURIComponent(refreshId)}/refresh`,{method:'POST',body});closeDialog($('#refresh-dialog'));await poll();notify('媒体链接已更新，任务将继续下载');
   },'refresh-error');});
-  async function saveTaskFile(task) {
-    let handle;
-    const filename = (task.output_path || `${task.title || '课程'}.mp4`).split(/[\\/]/).pop();
-    if(!connection.token){
-      const link=document.createElement('a');link.href=apiURL(`/api/tasks/${encodeURIComponent(task.id)}/file`);link.download=filename;document.body.appendChild(link);link.click();link.remove();notify('已交给浏览器保存文件');return;
-    }
-    if(window.showSaveFilePicker){try{handle=await window.showSaveFilePicker({suggestedName:filename,types:[{description:'MP4 视频',accept:{'video/mp4':['.mp4']}}]});}catch(error){if(error.name==='AbortError')return;throw error;}}
-    const response=await fetch(apiURL(`/api/tasks/${encodeURIComponent(task.id)}/file`),{headers:connection.token?{'X-API-Token':connection.token}:{},credentials:'omit'});
-    if(!response.ok){let data;try{data=await response.json();}catch(_){}throw new Error(data?.error||'无法读取已完成的文件。');}
-    if(handle){const writable=await handle.createWritable();try{await response.body.pipeTo(writable);}catch(error){await writable.abort().catch(()=>{});throw error;}notify('文件已保存到所选位置');}
-    else{const size=Number(response.headers.get('Content-Length'));if(!size||size>128*1024*1024){await response.body?.cancel();throw new Error(`当前浏览器不支持流式另存大文件。文件已保存在下载设备：${task.output_path || '请查看存储目录'}，可复制路径取用，或使用 Chrome / Edge 的另存文件功能。`);}const blob=await response.blob();const href=URL.createObjectURL(blob);const link=document.createElement('a');link.href=href;link.download=filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(href),60000);notify('已交给浏览器保存文件');}
-  }
   async function onTaskAction(button) {
     const task=(snapshot?.tasks||[]).find(t=>String(t.id)===button.dataset.taskId);if(!task)return;
     const action=button.dataset.taskAction;
@@ -426,20 +407,21 @@
     if(action==='delete'&&!confirm(`移除「${task.title || '此课程'}」的任务记录？已下载的本地文件会保留。`))return;
     await withButton(button,async()=>{
       if(action==='copy'){if(!task.output_path)throw new Error('服务未返回文件路径。');if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(task.output_path);notify('本地文件路径已复制');}else{prompt('复制文件路径',task.output_path);}return;}
-      if(action==='file'){await saveTaskFile(task);return;}
-      if(action==='continue-course'){
-        const result = await api('/api/auth/continue', {method: 'POST', body: {task_id: task.id}});
-        await poll();
-        const count = Array.isArray(result.resumed) ? result.resumed.length : Number(result.resumed) || 0;
-        notify(count ? `已继续 ${count} 门同店铺课程，正在复用课程会话解析` : '同店铺课程已在队列中');
-        return;
-      }
+      if(action==='reveal'){await api(`/api/tasks/${encodeURIComponent(task.id)}/reveal`,{method:'POST',body:{}});notify('已打开文件所在文件夹');return;}
       if(action==='delete')await api(`/api/tasks/${encodeURIComponent(task.id)}`,{method:'DELETE'});
       else await api(`/api/tasks/${encodeURIComponent(task.id)}/${action}`,{method:'POST',body:{}});
       await poll();
       notify({pause:'任务已暂停，下载进度已保留',resume:'任务已加入队列，继续下载',retry:'任务已重新加入下载队列',delete:'任务记录已移除，本地文件已保留'}[action]||'任务已更新');
     });
   }
+  async function openOutputFolder(button) {
+    await withButton(button, async () => {
+      await api('/api/folders/open', {method:'POST',body:{}});
+      notify('已打开保存文件夹');
+    });
+  }
+  $('#open-output-folder').addEventListener('click', event => openOutputFolder(event.currentTarget));
+  $('#open-setting-folder').addEventListener('click', event => openOutputFolder(event.currentTarget));
   renderTasks();
   void poll();
   pollingTimer=setInterval(()=>{if(!document.hidden)void poll();},2000);

@@ -466,7 +466,7 @@ class ApiTests(unittest.TestCase):
         media = self.manager.add({"urls": ["https://media.example/video.mp4?signature=private"]})["added"][0]
         self.assertEqual(self.request("GET", f"/api/tasks/{media['id']}/source")[0], 400)
 
-    def test_browser_recovery_is_shared_and_continue_reuses_one_shop_session(self):
+    def test_browser_errors_stay_task_specific_and_legacy_continue_still_works(self):
         tasks = self.manager.add({"urls": ["https://zg371.xetslk.com/sl/first", "https://zg371.xetslk.com/sl/second"]})["added"]
         self.manager.tasks[tasks[0]["id"]].update(status="needs_auth", error="无法启动登录浏览器")
         self.manager.tasks[tasks[1]["id"]].update(status="needs_auth", error="请登录课程")
@@ -475,7 +475,7 @@ class ApiTests(unittest.TestCase):
         snapshot = json.loads(body)
         self.assertEqual(status, 200)
         self.assertTrue(snapshot["auth"]["recovery_needed"])
-        self.assertEqual({task["error_code"] for task in snapshot["tasks"]}, {"browser_connection"})
+        self.assertEqual({task["error_code"] for task in snapshot["tasks"]}, {"browser_connection", "login_required"})
         with patch.object(self.browser, "open_login") as opened:
             status, _, body = self.request("POST", "/api/auth/continue", {"task_id":tasks[0]["id"]})
             opened.assert_not_called()
@@ -499,6 +499,12 @@ class ApiTests(unittest.TestCase):
         status, headers, body = self.request("GET", f"/api/tasks/{identifier}/file", headers={"Range": "bytes=2-5"})
         self.assertEqual((status, body), (206, b"2345"))
         self.assertEqual(headers["Content-Range"], "bytes 2-5/10")
+        with patch("webapp.server.open_location", return_value={"opened":True}) as opened:
+            self.assertEqual(self.request("POST", f"/api/tasks/{identifier}/reveal", {})[0], 200)
+            opened.assert_called_once_with(file.resolve(), reveal=True)
+        with patch("webapp.server.open_location", return_value={"opened":True}) as opened:
+            self.assertEqual(self.request("POST", "/api/folders/open", {"path":"/ignored"})[0], 200)
+            opened.assert_called_once_with(str(self.root / "out"))
         self.assertEqual(self.request("GET", f"/api/tasks/{identifier}/file", headers={"Range": "bytes=20-"})[0], 416)
         self.assertEqual(self.request("DELETE", f"/api/tasks/{identifier}")[0], 200)
         self.assertTrue(file.exists())

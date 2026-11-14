@@ -18,6 +18,7 @@ import sys
 from urllib import parse
 
 from .browser import BrowserService
+from .desktop import open_location
 from .manager import TaskManager, safe_error
 
 
@@ -192,13 +193,6 @@ class Handler(BaseHTTPRequestHandler):
                 auth = self.server.browser.status()
                 auth["recovery_needed"] = bool(not auth.get("opened") and
                     (auth.get("state") == "error" or (auth.get("login") or {}).get("state") == "error"))
-                for task in state["tasks"]:
-                    if not task.get("can_login") or task["status"] not in {"needs_auth", "error"}:
-                        continue
-                    if auth["recovery_needed"]:
-                        task["error_code"] = "browser_connection"
-                    elif auth.get("opened") and task.get("error_code") == "browser_connection":
-                        task["error_code"] = "login_required"
                 state.update(auth=auth, capabilities={"ffmpeg": bool(shutil.which("ffmpeg")), "browser": bool(auth.get("available")),
                                                        "folder_picker": sys.platform == "darwin"})
                 self._json(state)
@@ -223,8 +217,11 @@ class Handler(BaseHTTPRequestHandler):
             elif method == "POST" and path == "/api/folders/pick":
                 self._body()
                 self._json(self._pick_folder())
+            elif method == "POST" and path == "/api/folders/open":
+                self._body()
+                self._json(open_location(self.server.manager.state()["settings"]["output_dir"]))
             else:
-                match = re.fullmatch(r"/api/tasks/([0-9a-f]{16})(?:/(pause|resume|retry|refresh|file|source))?", path)
+                match = re.fullmatch(r"/api/tasks/([0-9a-f]{16})(?:/(pause|resume|retry|refresh|file|source|reveal))?", path)
                 if not match:
                     self._json({"error": "接口不存在"}, 404)
                     return
@@ -233,6 +230,9 @@ class Handler(BaseHTTPRequestHandler):
                     self._file(self.server.manager.completed_file(identifier), method)
                 elif action == "source" and method == "GET":
                     self._json({"url": self.server.manager.course_source(identifier)})
+                elif action == "reveal" and method == "POST":
+                    self._body()
+                    self._json(open_location(self.server.manager.completed_file(identifier), reveal=True))
                 elif not action and method == "DELETE":
                     self.server.manager.remove(identifier)
                     self._json({"removed": identifier, "files_kept": True})

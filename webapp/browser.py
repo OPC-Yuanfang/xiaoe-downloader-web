@@ -408,13 +408,13 @@ class BrowserService:
                 pass
 
         page.on("response", response_seen)
+        resolved = False
         try:
             try:
                 page.goto(url, wait_until="commit", timeout=8000)
             except Exception:
                 if page.is_closed():
                     raise RuntimeError("课程窗口已关闭") from None
-            page.bring_to_front()
             # Only operate playback controls. Login, consent and payment are
             # always completed by the user in the official page.
             for selector in (".vjs-big-play-button", ".prism-big-play-btn", ".xgplayer-start", "video"):
@@ -469,11 +469,17 @@ class BrowserService:
                         if playlists and matching_segments:
                             result["segment_reference"] = matching_segments[-1]
                         self._set("ready", "已从课程官方播放器获取播放链接。登录状态仅保存在本机独立浏览器中。", url)
+                        resolved = True
                         return result
                 page.wait_for_timeout(200)
             raise RuntimeError("未捕获播放链接。请在课程窗口完成登录并点击播放后重试，或手动导入授权的 m3u8 / MP4 链接")
         finally:
             page.remove_listener("response", response_seen)
+            if resolved and page is not self._login_page:
+                try:
+                    page.close()
+                except Exception:
+                    pass
             if self._state == "resolving":
                 self._set("ready", "课程窗口仍可操作；请完成登录和播放后继续任务。", url)
 
