@@ -128,7 +128,8 @@ class TaskManager:
             elif any(fragment in message for fragment in ("浏览器支持", "没有桌面显示", "playwright install", "requirements-browser")):
                 result["error_code"] = "browser_unavailable"
             elif task["status"] == "needs_auth":
-                result["error_code"] = "login_required"
+                result["error_code"] = ('media_authorization' if task.get('media_url') and
+                    '播放请求授权未通过' in message else 'login_required')
                 # Older versions rejected official short links before opening
                 # the browser. Present the actionable state after upgrading.
                 if result["can_login"] and "官方课程链接；其他域名" in message:

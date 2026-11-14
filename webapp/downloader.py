@@ -113,7 +113,12 @@ def infer_segment_reference(entries, candidates, *, allow_private=False):
     return best[0]
 
 
-def segment_url(playlist_url: str, entry: str, reference_url=None) -> str:
+def segment_url(playlist_url: str, entry: str, reference_url=None, *, preserve_absolute=True) -> str:
+    relative = parse.urlsplit(entry)
+    if preserve_absolute and (relative.scheme or relative.netloc):
+        # Concatenated replays may span multiple video directories and tokens.
+        # Their fully specified segment URLs are authoritative.
+        return parse.urljoin(playlist_url, entry)
     if not reference_url:
         return parse.urljoin(playlist_url, entry)
     reference, relative = parse.urlsplit(reference_url), parse.urlsplit(entry)
@@ -128,6 +133,25 @@ def segment_url(playlist_url: str, entry: str, reference_url=None) -> str:
         query_parts.append(relative.query)
     path = reference.path.rsplit("/", 1)[0] + "/" + relative.path.rsplit("/", 1)[-1]
     return parse.urlunsplit((reference.scheme, reference.netloc, path, "&".join(query_parts), ""))
+
+
+def playlist_identity(segments):
+    return hashlib.sha256("\n".join(f"{stable_url(target)}:{duration:.6f}"
+                                  for target, duration in segments).encode()).hexdigest()
+
+
+def compatible_legacy_cache(cache, stored_identity, segments, legacy_segments):
+    """Upgrade only the old rewrite bug, and only for proven matching files."""
+    if stored_identity != playlist_identity(legacy_segments):
+        return False
+    for fragment in cache.glob('segment-*.ts'):
+        match = re.fullmatch(r'segment-(\d+)\.ts', fragment.name)
+        if not match or int(match[1]) >= len(segments):
+            return False
+        index = int(match[1])
+        if (stable_url(segments[index][0]), segments[index][1]) != (stable_url(legacy_segments[index][0]), legacy_segments[index][1]):
+            return False
+    return True
 
 
 def atomic_json(path: Path, value) -> None:
@@ -346,13 +370,18 @@ class Downloader:
             raise DownloadError("此视频使用加密媒体；本工具仅支持普通未加密回放")
         if any(line.startswith(("#EXT-X-MAP:", "#EXT-X-BYTERANGE:")) for line in lines):
             raise DownloadError("此回放不是普通 TS 分片，暂不支持该封装方式")
+        entries = [line for line in lines if line and not line.startswith('#')]
+        relative_entries = [entry for entry in entries if not parse.urlsplit(entry).scheme and not parse.urlsplit(entry).netloc]
         reference_url = media.get("segment_reference") or infer_segment_reference(
-            [line for line in lines if line and not line.startswith("#")],
+            relative_entries,
             media.get("segment_candidates", []), allow_private=self.allow_private)
         segments = []
+        discontinuities = set()
         seconds = None
         for line in lines:
-            if line.startswith("#EXTINF:"):
+            if line == '#EXT-X-DISCONTINUITY':
+                discontinuities.add(len(segments))
+            elif line.startswith("#EXTINF:"):
                 try:
                     seconds = float(line.split(":", 1)[1].split(",", 1)[0])
                 except ValueError:
@@ -370,13 +399,22 @@ class Downloader:
                     raise DownloadError("播放列表分片数量超过限制")
         if not segments:
             raise DownloadError("播放列表为空")
-        identity = hashlib.sha256("\n".join(f"{stable_url(target)}:{duration:.6f}" for target, duration in segments).encode()).hexdigest()
+        identity = playlist_identity(segments)
         cache = output.parent / ".replay-parts"
         cache.mkdir(exist_ok=True)
         identity_file = cache / "identity.txt"
         if (identity_file.exists() and identity_file.read_text().strip() != identity
                 and any(cache.glob("segment-*.ts"))):
-            raise DownloadError("更新链接与已有分片不匹配；请使用同一视频的新播放链接")
+            try:
+                legacy_reference = media.get('segment_reference') or infer_segment_reference(
+                    entries, media.get('segment_candidates', []), allow_private=self.allow_private)
+                legacy = [(segment_url(url, entry, legacy_reference, preserve_absolute=False), seconds)
+                          for entry, (_, seconds) in zip(entries, segments)]
+                compatible = compatible_legacy_cache(cache, identity_file.read_text().strip(), segments, legacy)
+            except (DownloadError, ValueError):
+                compatible = False
+            if not compatible:
+                raise DownloadError("更新链接与已有分片不匹配；请使用同一视频的新播放链接")
         identity_file.write_text(identity + "\n", encoding="utf-8")
         total_bytes = completed = reused = 0
 
@@ -433,6 +471,8 @@ class Downloader:
         lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:VOD",
                  f"#EXT-X-TARGETDURATION:{math.ceil(max(seconds for _, seconds in segments))}", "#EXT-X-MEDIA-SEQUENCE:0"]
         for index, (_, duration) in enumerate(segments):
+            if index in discontinuities:
+                lines.append('#EXT-X-DISCONTINUITY')
             lines.extend([f"#EXTINF:{duration:.6f},", f"segment-{index:05d}.ts"])
         lines.append("#EXT-X-ENDLIST")
         local_playlist.write_text("\n".join(lines) + "\n", encoding="utf-8")

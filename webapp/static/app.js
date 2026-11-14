@@ -74,16 +74,17 @@
     return task.can_login !== false && !isMediaSource(task.url || '');
   }
   function pendingCourse(task) {
-    return canLogin(task) && (task.status === 'needs_auth' || ['browser_unavailable', 'browser_connection'].includes(task.error_code));
+    return canLogin(task) && task.error_code !== 'media_authorization' && (task.status === 'needs_auth' || ['browser_unavailable', 'browser_connection'].includes(task.error_code));
   }
   function taskButton(task, action, label, name, primary = false) {
     const hints = {reveal:'在文件夹中选中视频文件',watch:'在浏览器中打开课程播放页面',audio:'导出为 MP3 音频，保存在视频旁边','audio-reveal':'在文件夹中选中 MP3 音频',copy:'复制视频的本地路径',delete:'只移除记录，保留已下载文件',refresh:'更新失效的播放地址并保留下载进度'};
     return `<button title="${escape(hints[action] || label)}" class="button${primary ? ' primary' : ''}" data-task-action="${action}" data-task-id="${escape(task.id)}"${connected ? '' : ' disabled'}>${icon(name)}${label}</button>`;
   }
   function taskProblem(task) {
+    if (task.error_code === 'media_authorization') return '播放地址需要刷新，点击重试会自动重新解析并保留已有进度。';
     if (task.error_code === 'unsupported_url') return '请检查课程链接，或补充可播放的媒体地址。';
     if (pendingCourse(task) && ['browser_unavailable','browser_connection'].includes(task.error_code)) return '读取课程页面失败，请重试；已有登录信息会自动复用。';
-    if (task.status === 'needs_auth' && canLogin(task)) return '此链接需要登录或重新读取播放地址，登录后重试即可。';
+    if (task.status === 'needs_auth' && canLogin(task) && task.error_code !== 'media_authorization') return '此链接需要登录或重新读取播放地址，登录后重试即可。';
     if (task.status === 'needs_auth') return '播放链接可能已过期，请更新同一视频的播放地址。';
     if (task.status === 'error') return '下载未完成，可以重试或更新播放链接。';
     return '';
@@ -91,6 +92,7 @@
   function renderTask(task) {
     const progress = Math.min(100, Math.max(0, Number(task.progress) || 0));
     let status = STATUS[task.status] || task.status || '等待下载';
+    if (task.error_code === 'media_authorization') status = '播放地址需更新';
     if (task.error_code === 'unsupported_url') status = '链接待检查';
     if (pendingCourse(task)) status = ['browser_unavailable','browser_connection'].includes(task.error_code) ? '读取页面失败' : '需要登录或重试';
     const bytes = `${formatBytes(task.downloaded_bytes).text}${task.total_bytes ? ` / ${formatBytes(task.total_bytes).text}` : ''}`;
@@ -107,7 +109,7 @@
       actions += taskButton(task,'retry','重试','refresh',true);
       actions += taskButton(task,'login','登录','user-check');
     }
-    else if (task.status === 'error') actions += taskButton(task,'retry','重试','refresh',true);
+    else if (task.status === 'error' || task.error_code === 'media_authorization') actions += taskButton(task,'retry','重试','refresh',true);
     if (task.status === 'completed') {
       actions += taskButton(task,'reveal','打开文件夹','folder',true);
       if (canLogin(task)) actions += taskButton(task,'watch','在线观看','external-link');
@@ -178,7 +180,7 @@
     $('#preference-workers').textContent = settings.segment_workers ?? '—';
     $('#preference-directory').textContent = settings.output_dir || '连接服务后显示';
     $('#preference-directory').title = settings.output_dir || '';
-    const needsLogin = tasks.filter(task => task.status === 'needs_auth' && canLogin(task));
+    const needsLogin = tasks.filter(task => task.status === 'needs_auth' && canLogin(task) && task.error_code !== 'media_authorization');
     $('.auth-banner').hidden = !needsLogin.length;
     $('#auth-heading').textContent = '部分链接需要登录或重试';
     $('#auth-description').textContent = '已有登录会自动复用。需要登录时，打开对应课程页面完成登录即可。';

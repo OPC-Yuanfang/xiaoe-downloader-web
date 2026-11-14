@@ -1,4 +1,6 @@
 import io
+import hashlib
+from types import SimpleNamespace
 from pathlib import Path
 import tempfile
 import threading
@@ -9,10 +11,17 @@ from urllib.request import Request
 from webapp.downloader import (
     DownloadError, DownloadPaused, Downloader, _Redirect,
     infer_segment_reference, segment_url, url_origin,
+    playlist_identity, compatible_legacy_cache,
 )
 
 
 class SegmentReferenceTests(unittest.TestCase):
+    def test_absolute_segments_keep_their_own_directory_and_signature(self):
+        entry = 'https://cdn.example/clip-b/one.ts?sign=clip-b%2Ftoken&t=2'
+        self.assertEqual(segment_url('https://cdn.example/list.m3u8', entry,
+                         'https://cdn.example/clip-a/one.ts?sign=clip-a&t=1'), entry)
+        self.assertEqual(segment_url('https://cdn.example/list.m3u8', '//other.example/b.ts?sign=own',
+                         'https://cdn.example/clip-a/one.ts?sign=old'), 'https://other.example/b.ts?sign=own')
     def test_infers_real_cdn_folder_by_distinct_matching_names(self):
         reference = infer_segment_reference(
             ["video_000.ts", "video_001.ts", "video_002.ts"],
@@ -88,6 +97,43 @@ class CookieScopeTests(unittest.TestCase):
 class EmptyCacheTests(unittest.TestCase):
     playlist = b"#EXTM3U\n#EXTINF:1,\nvideo_000.ts\n#EXT-X-ENDLIST\n"
     fragment = (b"\x47" + b"\0" * 187) * 4
+
+    def test_concatenated_playlist_resumes_matching_cache_and_preserves_discontinuity(self):
+        first = 'https://cdn.example/clip-a/one.ts?sign=a'
+        second = 'https://cdn.example/clip-b/one.ts?sign=b'
+        playlist = f'#EXTM3U\n#EXTINF:1,\n{first}\n#EXT-X-DISCONTINUITY\n#EXTINF:1,\n{second}\n#EXT-X-ENDLIST\n'.encode()
+        legacy = [(first, 1), (first, 1)]
+        fetched, progress = [], []
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            cache = directory / '.replay-parts'
+            cache.mkdir()
+            (cache/'identity.txt').write_text(playlist_identity(legacy))
+            (cache/'segment-00000.ts').write_bytes(self.fragment)
+            (cache/'segment-00000.sha256').write_text(hashlib.sha256(self.fragment).hexdigest())
+            downloader = Downloader(threading.Event(), lambda **state:progress.append(state))
+            def fetch(url, *_):
+                fetched.append(url)
+                return (playlist if url.endswith('.m3u8') else self.fragment), {}
+            downloader.fetch = fetch
+            def merge(args, **kwargs):
+                Path(args[-1]).write_bytes(b'mp4 fixture')
+                return SimpleNamespace(poll=lambda:0, returncode=0)
+            with patch('webapp.downloader.shutil.which', return_value='/fake/ffmpeg'), patch('webapp.downloader.subprocess.Popen', side_effect=merge):
+                downloader.run({'media_url':'https://cdn.example/list.m3u8',
+                                'segment_candidates':[first]}, directory, 'course', 1)
+            self.assertIn(second, fetched)
+            self.assertNotIn(first, fetched)
+            self.assertEqual(max(state.get('reused_fragments',0) for state in progress), 1)
+            self.assertIn('#EXT-X-DISCONTINUITY\n', (cache/'local.m3u8').read_text())
+
+    def test_legacy_migration_rejects_cached_segment_from_wrong_clip(self):
+        legacy = [('https://cdn.example/a/one.ts',1), ('https://cdn.example/a/one.ts',1)]
+        corrected = [legacy[0], ('https://cdn.example/b/one.ts',1)]
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary)
+            (cache/'segment-00001.ts').write_bytes(self.fragment)
+            self.assertFalse(compatible_legacy_cache(cache, playlist_identity(legacy), corrected, legacy))
 
     def downloader(self, stop, fetched):
         def progress(**values):
