@@ -33,15 +33,11 @@ browser-data/
 .mp4-resume.json
 .mp4-resume.json.tmp
 
-# Generated download and verification records
-下载检查.json
-下载汇总.json
-任务清单.json
-音画同步检查.json
-全片解码检查.json
-检查结果.json
-开头声音对照.json
-静音片段对照.json
-封装日志.txt
-解码进度.txt
-画面抽检.jpg
+# Generated records, grouped by report naming convention
+*检查*.json
+*汇总.json
+*清单.json
+*对照.json
+*日志.txt
+*进度.txt
+*抽检.jpg
