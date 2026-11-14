@@ -458,6 +458,9 @@ class ApiTests(unittest.TestCase):
         status, _, body = self.request("GET", path)
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["url"], course_url)
+        with patch('webapp.server.webbrowser.open', return_value=True) as watching:
+            self.assertEqual(self.request('POST', f"/api/tasks/{task['id']}/watch", {})[0], 200)
+            watching.assert_called_once_with(course_url, new=2)
         with patch.object(self.browser, "open_login", wraps=self.browser.open_login) as opened:
             self.assertEqual(self.request("POST", "/api/auth/open", {"task_id": task["id"]})[0], 200)
             opened.assert_called_once_with(course_url)

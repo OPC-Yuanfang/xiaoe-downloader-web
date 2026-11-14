@@ -456,7 +456,7 @@ class BrowserTests(unittest.TestCase):
         with patch.dict("sys.modules", {"playwright.sync_api": fake_api}), \
                 patch.object(browser.sys, "platform", "darwin"):
             first = self.service._ensure_context()
-            self.assertTrue(self.service.status()["opened"])
+            self.assertFalse(self.service.status()["opened"])
             self.assertIsNone(self.service.status()["authenticated"])
             self.service._login.update(state="ready", message="课程窗口已打开")
             self.service._login_hold = True
@@ -469,9 +469,33 @@ class BrowserTests(unittest.TestCase):
             self.assertIsNot(second, first)
         self.assertEqual(len(launches), 2)
         self.assertEqual(Path(launches[0][0]), self.service.profile)
-        self.assertFalse(launches[0][1]["headless"])
+        self.assertTrue(launches[0][1]["headless"])
         self.assertFalse(launches[0][1]["accept_downloads"])
         self.assertEqual(stat.S_IMODE(self.service.profile.stat().st_mode), 0o700)
+
+    def test_background_login_background_switch_closes_profile_before_relaunch(self):
+        contexts, launches = [], []
+
+        def launch(profile, **options):
+            self.assertTrue(all(not context.connected for context in contexts))
+            context = Context()
+            contexts.append(context)
+            launches.append((profile, options['headless']))
+            return context
+
+        fake_api = ModuleType('playwright.sync_api')
+        fake_api.sync_playwright = lambda: SimpleNamespace(start=lambda: SimpleNamespace(
+            chromium=SimpleNamespace(launch_persistent_context=launch), stop=lambda: None))
+        with patch.dict('sys.modules', {'playwright.sync_api': fake_api}), patch.object(browser.sys, 'platform', 'darwin'):
+            self.service._ensure_context()
+            self.service._visible_requested = True
+            self.service._ensure_context()
+            self.assertTrue(self.service.status()['opened'])
+            self.service._visible_requested = False
+            self.service._ensure_context()
+            self.assertFalse(self.service.status()['opened'])
+        self.assertEqual([headless for _, headless in launches], [True, False, True])
+        self.assertEqual(len({profile for profile, _ in launches}), 1)
 
 
 if __name__ == "__main__":

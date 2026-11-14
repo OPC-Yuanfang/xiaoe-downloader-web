@@ -107,6 +107,7 @@
       actions += taskButton(task,'login','登录','user-check');
     }
     else if (task.status === 'error') actions += taskButton(task,'retry','重试','refresh',true);
+    if (canLogin(task)) actions += taskButton(task,'watch','打开播放页面','external-link');
     if (task.status === 'completed') actions += taskButton(task,'reveal','打开所在文件夹','folder',true);
 
     let menu = '';
@@ -407,6 +408,7 @@
     if(action==='delete'&&!confirm(`移除「${task.title || '此课程'}」的任务记录？已下载的本地文件会保留。`))return;
     await withButton(button,async()=>{
       if(action==='copy'){if(!task.output_path)throw new Error('服务未返回文件路径。');if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(task.output_path);notify('本地文件路径已复制');}else{prompt('复制文件路径',task.output_path);}return;}
+      if(action==='watch'){await api(`/api/tasks/${encodeURIComponent(task.id)}/watch`,{method:'POST',body:{}});notify('已在默认浏览器打开播放页面');return;}
       if(action==='reveal'){await api(`/api/tasks/${encodeURIComponent(task.id)}/reveal`,{method:'POST',body:{}});notify('已打开文件所在文件夹');return;}
       if(action==='delete')await api(`/api/tasks/${encodeURIComponent(task.id)}`,{method:'DELETE'});
       else await api(`/api/tasks/${encodeURIComponent(task.id)}/${action}`,{method:'POST',body:{}});

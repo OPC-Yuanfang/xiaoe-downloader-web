@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import webbrowser
 from urllib import parse
 
 from .browser import BrowserService
@@ -221,7 +222,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._body()
                 self._json(open_location(self.server.manager.state()["settings"]["output_dir"]))
             else:
-                match = re.fullmatch(r"/api/tasks/([0-9a-f]{16})(?:/(pause|resume|retry|refresh|file|source|reveal))?", path)
+                match = re.fullmatch(r"/api/tasks/([0-9a-f]{16})(?:/(pause|resume|retry|refresh|file|source|reveal|watch))?", path)
                 if not match:
                     self._json({"error": "接口不存在"}, 404)
                     return
@@ -233,6 +234,12 @@ class Handler(BaseHTTPRequestHandler):
                 elif action == "reveal" and method == "POST":
                     self._body()
                     self._json(open_location(self.server.manager.completed_file(identifier), reveal=True))
+                elif action == "watch" and method == "POST":
+                    self._body()
+                    url = self.server.manager.course_source(identifier)
+                    if not webbrowser.open(url, new=2):
+                        raise ValueError("无法打开默认浏览器，请复制课程链接手动打开")
+                    self._json({"opened": True})
                 elif not action and method == "DELETE":
                     self.server.manager.remove(identifier)
                     self._json({"removed": identifier, "files_kept": True})

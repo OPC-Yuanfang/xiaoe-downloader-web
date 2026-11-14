@@ -70,6 +70,8 @@ class BrowserService:
         self._thread = None
         self._closing = threading.Event()
         self._context = None
+        self._context_visible = None
+        self._visible_requested = False
         self._playwright = None
         self._pages = []
 
@@ -183,17 +185,27 @@ class BrowserService:
     def _ensure_context(self):
         if self._context is not None:
             if self._context_alive(self._context):
-                return self._context
-            self._context = None
-            self._browser_closed()
-        if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+                if self._context_visible is None or self._context_visible == self._visible_requested:
+                    return self._context
+                # The profile is exclusive: close and flush it before changing
+                # between background parsing and an explicit login window.
+                previous, self._context = self._context, None
+                self._pages = []
+                self._login_page = None
+                self._login_page_source = ""
+                previous.close()
+                self._opened = False
+            else:
+                self._context = None
+                self._browser_closed()
+        if self._visible_requested and sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             raise RuntimeError("此环境没有桌面显示。请在本机运行以完成微信/手动登录，容器中可导入授权播放链接")
         from playwright.sync_api import sync_playwright
         if self._playwright is None:
             self._playwright = sync_playwright().start()
         self.profile.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.profile.chmod(0o700)
-        options = {"headless": False, "viewport": {"width": 1200, "height": 820}, "timeout": 15000,
+        options = {"headless": not self._visible_requested, "viewport": {"width": 1200, "height": 820}, "timeout": 15000,
                    "accept_downloads": False}
         # Prefer an existing Chrome installation; do not modify the user's
         # normal Chrome profile. Bundled Chromium is the portable fallback.
@@ -221,7 +233,8 @@ class BrowserService:
                     self._browser_closed()
 
         context.on("close", context_closed)
-        self._opened = True
+        self._context_visible = self._visible_requested
+        self._opened = self._visible_requested
         return self._context
 
     @staticmethod
@@ -340,6 +353,7 @@ class BrowserService:
 
     def _open(self, url, operation):
         self._login_requested.clear()
+        self._visible_requested = True
         try:
             reuse = self._login_page is not None and not self._login_page.is_closed()
             page = self._login_page if reuse else self._new_page()
@@ -365,6 +379,7 @@ class BrowserService:
             with self._lock:
                 generation = self._login["id"]
         self._check_resolution(stop_event, generation)
+        self._visible_requested = False
         self._set("resolving", "正在课程官方窗口中查找授权播放链接；需要时请登录并点击播放。", url)
         page = self._new_page()
         playlists, videos, segments = [], [], []
