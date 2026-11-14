@@ -19,6 +19,7 @@ import webbrowser
 from urllib import parse
 
 from .browser import BrowserService
+from .audio import AudioExports
 from .desktop import open_location
 from .manager import TaskManager, safe_error
 
@@ -55,6 +56,12 @@ class AppServer(ThreadingHTTPServer):
         self.allowed_origins = {origin.rstrip("/") for origin in allowed_origins}
         self.local_only = loopback(address[0])
         super().__init__(address, Handler)
+        self.audio = AudioExports(manager.data_dir)
+
+    def server_close(self):
+        if hasattr(self, 'audio'):
+            self.audio.shutdown()
+        super().server_close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -192,6 +199,8 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and path == "/api/state":
                 state = self.server.manager.state()
                 auth = self.server.browser.status()
+                for task in state['tasks']:
+                    task.update(self.server.audio.snapshot(task['id']))
                 auth["recovery_needed"] = bool(not auth.get("opened") and
                     (auth.get("state") == "error" or (auth.get("login") or {}).get("state") == "error"))
                 state.update(auth=auth, capabilities={"ffmpeg": bool(shutil.which("ffmpeg")), "browser": bool(auth.get("available")),
@@ -222,7 +231,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._body()
                 self._json(open_location(self.server.manager.state()["settings"]["output_dir"]))
             else:
-                match = re.fullmatch(r"/api/tasks/([0-9a-f]{16})(?:/(pause|resume|retry|refresh|file|source|reveal|watch))?", path)
+                match = re.fullmatch(r"/api/tasks/([0-9a-f]{16})(?:/(pause|resume|retry|refresh|file|source|reveal|watch|audio|audio-reveal))?", path)
                 if not match:
                     self._json({"error": "接口不存在"}, 404)
                     return
@@ -231,6 +240,13 @@ class Handler(BaseHTTPRequestHandler):
                     self._file(self.server.manager.completed_file(identifier), method)
                 elif action == "source" and method == "GET":
                     self._json({"url": self.server.manager.course_source(identifier)})
+                elif action == 'audio' and method == 'POST':
+                    self._body()
+                    self._json(self.server.audio.submit(identifier, self.server.manager.completed_file(identifier)))
+                elif action == 'audio-reveal' and method == 'POST':
+                    self._body()
+                    self.server.manager.completed_file(identifier)
+                    self._json(open_location(self.server.audio.completed_file(identifier), reveal=True))
                 elif action == "reveal" and method == "POST":
                     self._body()
                     self._json(open_location(self.server.manager.completed_file(identifier), reveal=True))
@@ -241,6 +257,8 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("无法打开默认浏览器，请复制课程链接手动打开")
                     self._json({"opened": True})
                 elif not action and method == "DELETE":
+                    if self.server.audio.snapshot(identifier)['audio_status'] in {'queued', 'exporting'}:
+                        raise ValueError('音频正在导出，请完成后再移除任务')
                     self.server.manager.remove(identifier)
                     self._json({"removed": identifier, "files_kept": True})
                 elif action in {"pause", "resume", "retry", "refresh"} and method == "POST":

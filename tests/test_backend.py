@@ -502,6 +502,10 @@ class ApiTests(unittest.TestCase):
         status, headers, body = self.request("GET", f"/api/tasks/{identifier}/file", headers={"Range": "bytes=2-5"})
         self.assertEqual((status, body), (206, b"2345"))
         self.assertEqual(headers["Content-Range"], "bytes 2-5/10")
+        with patch.object(self.server.audio, 'submit', return_value={'audio_status':'queued'}) as export:
+            self.assertEqual(self.request('POST', f'/api/tasks/{identifier}/audio', {})[0], 200)
+            export.assert_called_once_with(identifier, file.resolve())
+            self.assertEqual(self.request('POST', f'/api/tasks/{identifier}/audio', {}, {'X-API-Token':''})[0], 401)
         with patch("webapp.server.open_location", return_value={"opened":True}) as opened:
             self.assertEqual(self.request("POST", f"/api/tasks/{identifier}/reveal", {})[0], 200)
             opened.assert_called_once_with(file.resolve(), reveal=True)

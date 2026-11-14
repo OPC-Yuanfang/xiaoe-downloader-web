@@ -108,7 +108,17 @@
     }
     else if (task.status === 'error') actions += taskButton(task,'retry','重试','refresh',true);
     if (canLogin(task)) actions += taskButton(task,'watch','打开播放页面','external-link');
-    if (task.status === 'completed') actions += taskButton(task,'reveal','打开所在文件夹','folder',true);
+    if (task.status === 'completed') {
+      actions += taskButton(task,'reveal','打开所在文件夹','folder',true);
+      if (['queued','exporting'].includes(task.audio_status)) {
+        const label = task.audio_status === 'queued' ? 'MP3 等待导出' : `导出 MP3 ${Number(task.audio_progress || 0).toFixed(0)}%`;
+        actions += `<button class="button" disabled aria-busy="true">${icon('refresh')}${escape(label)}</button>`;
+      } else if (task.audio_status === 'completed') {
+        actions += taskButton(task,'audio-reveal','打开 MP3 文件夹','folder');
+      } else {
+        actions += taskButton(task,'audio',task.audio_status === 'error' ? '重试导出 MP3' : '导出 MP3','download');
+      }
+    }
 
     let menu = '';
     if (ATTENTION.includes(task.status) && !primaryRefresh) menu += taskButton(task,'refresh','更新播放链接','link');
@@ -128,7 +138,7 @@
       <div class="task-body">
         <div class="task-title-line"><h3>${escape(task.title || '等待解析课程名称')}</h3><span class="task-status ${escape(task.status)}">${escape(status)}</span></div>
         <span class="task-url" title="${escape(safeSource(task.url || ''))}">${escape(safeSource(task.url || ''))}</span>
-        ${transfer}${note}${waiting}
+        ${transfer}${note}${waiting}${task.audio_error ? `<p class="task-error">音频：${escape(task.audio_error)}</p>` : ''}
       </div>
       <div class="task-actions">${actions}</div>
     </article>`;
@@ -408,6 +418,8 @@
     if(action==='delete'&&!confirm(`移除「${task.title || '此课程'}」的任务记录？已下载的本地文件会保留。`))return;
     await withButton(button,async()=>{
       if(action==='copy'){if(!task.output_path)throw new Error('服务未返回文件路径。');if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(task.output_path);notify('本地文件路径已复制');}else{prompt('复制文件路径',task.output_path);}return;}
+      if(action==='audio'){await api(`/api/tasks/${encodeURIComponent(task.id)}/audio`,{method:'POST',body:{}});await poll();notify('MP3 已加入导出队列，保存到视频所在文件夹');return;}
+      if(action==='audio-reveal'){await api(`/api/tasks/${encodeURIComponent(task.id)}/audio-reveal`,{method:'POST',body:{}});notify('已定位 MP3 音频文件');return;}
       if(action==='watch'){await api(`/api/tasks/${encodeURIComponent(task.id)}/watch`,{method:'POST',body:{}});notify('已在默认浏览器打开播放页面');return;}
       if(action==='reveal'){await api(`/api/tasks/${encodeURIComponent(task.id)}/reveal`,{method:'POST',body:{}});notify('已打开文件所在文件夹');return;}
       if(action==='delete')await api(`/api/tasks/${encodeURIComponent(task.id)}`,{method:'DELETE'});
