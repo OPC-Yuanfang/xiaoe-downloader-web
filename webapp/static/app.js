@@ -89,6 +89,16 @@
     if (task.status === 'error') return '下载未完成，可以重试或更新播放链接。';
     return '';
   }
+  function taskDate(task) {
+    const isLive = Boolean(task.live_started_at);
+    const value = isLive ? task.live_started_at : task.created_at;
+    const date = new Date(value);
+    if (!value || Number.isNaN(date.getTime())) return '';
+    const parts = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'}).formatToParts(date);
+    const part = name => parts.find(item => item.type === name)?.value || '';
+    const label = `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}`;
+    return `<time class="task-date" datetime="${escape(date.toISOString())}" title="${isLive ? '直播时间' : '添加时间'}（北京时间）">${label}</time>`;
+  }
   function renderTask(task) {
     const progress = Math.min(100, Math.max(0, Number(task.progress) || 0));
     let status = STATUS[task.status] || task.status || '等待下载';
@@ -143,7 +153,7 @@
     return `<article class="task-row ${escape(task.status)}">
       <div class="task-icon">${icon(task.status === 'completed' ? 'check-circle' : 'video')}</div>
       <div class="task-body">
-        <div class="task-title-line"><h3>${escape(task.title || '等待解析课程名称')}</h3><span class="task-status ${escape(task.status)}">${escape(status)}</span></div>
+        <div class="task-title-line"><div class="task-title-copy"><h3>${escape(task.title || '等待解析课程名称')}</h3>${taskDate(task)}</div><span class="task-status ${escape(task.status)}">${escape(status)}</span></div>
         <span class="task-url" title="${escape(safeSource(task.url || ''))}">${escape(safeSource(task.url || ''))}</span>
         ${transfer}${note}${waiting}${audioError ? `<p class="task-error">音频：${escape(audioError)}</p>` : ''}
       </div>

@@ -16,6 +16,7 @@ import uuid
 
 from .downloader import DownloadError, DownloadPaused, Downloader, NeedsAuth, public_url, safe_name, stable_url
 from .browser import validate_course_url
+from .metadata import normalize_datetime
 
 
 ACTIVE = {"resolving", "downloading", "merging"}
@@ -83,8 +84,11 @@ class TaskManager:
                 self._save(task)
         self._save_settings()
         self.scheduler = threading.Thread(target=self._schedule, name="download-queue", daemon=True)
+        self.metadata_stop = threading.Event()
+        self.metadata_worker = threading.Thread(target=self._backfill_metadata, name="course-dates", daemon=True)
         if start:
             self.scheduler.start()
+            self.metadata_worker.start()
 
     @staticmethod
     def _validate_directory(value):
@@ -111,6 +115,7 @@ class TaskManager:
         hidden = {"media_url", "segment_reference", "segment_candidates", "headers", "work_dir", "source_key", "referer"}
         result = {key: value for key, value in task.items() if key not in hidden}
         result["url"] = display_url(task["url"])
+        result["live_started_at"] = task.get("live_started_at", "")
         result["can_refresh"] = task["status"] in {"paused", "error", "needs_auth"}
         is_media = parse.urlsplit(task["url"]).path.lower().endswith((".m3u8", ".mp4"))
         try:
@@ -158,7 +163,33 @@ class TaskManager:
     def state(self):
         with self.lock:
             return {"settings": dict(self.settings), "tasks": [self.public_task(task) for task in sorted(
-                self.tasks.values(), key=lambda item: item["created_at"], reverse=True)]}
+                self.tasks.values(), key=lambda item: (
+                    bool(item.get("live_started_at")), item.get("live_started_at", ""), item["created_at"]), reverse=True)]}
+
+    def _backfill_metadata(self):
+        read = getattr(self.browser, "metadata", None)
+        if not callable(read):
+            return
+        with self.lock:
+            pending = [(task["id"], task["url"]) for task in self.tasks.values() if not task.get("live_started_at")]
+        for identifier, url in pending:
+            if self.metadata_stop.is_set():
+                break
+            try:
+                validate_course_url(url)
+                if parse.urlsplit(url).path.lower().endswith((".mp4", ".m3u8")):
+                    continue
+                metadata = read(url, self.metadata_stop)
+                started = normalize_datetime(metadata.get("live_started_at"))
+                if started:
+                    with self.lock:
+                        task = self.tasks.get(identifier)
+                        if task is not None and not self.closing:
+                            task["live_started_at"] = started
+                            self._save(task)
+            except Exception:
+                # Date lookup never changes download progress or asks for login.
+                continue
 
     def _continue_after_login(self):
         release = getattr(self.browser, "continue_after_login", None)
@@ -251,6 +282,7 @@ class TaskManager:
                         "source_key": key, "status": "queued", "progress": 0, "downloaded_bytes": 0,
                         "total_bytes": 0, "speed": 0, "error": "", "output_path": "", "work_dir": "",
                         "output_dir": self.settings["output_dir"], "created_at": now(), "updated_at": now(),
+                        "live_started_at": "",
                         "media_url": media_url, "referer": referer, "segment_reference": segment_reference,
                         "segment_candidates": [],
                     }
@@ -401,6 +433,9 @@ class TaskManager:
                 current = self.tasks[identifier]
                 if media.get("title") and not current["work_dir"]:
                     current["title"] = safe_name(media["title"])
+                started = normalize_datetime(media.get("live_started_at"))
+                if started:
+                    current["live_started_at"] = started
                 for key in ("media_url", "referer", "segment_reference", "segment_candidates", "headers"):
                     current[key] = media.get(key) or ({} if key == "headers" else [] if key == "segment_candidates" else "")
                 if not current["work_dir"]:
@@ -442,6 +477,7 @@ class TaskManager:
             if self.db_closed:
                 return
             self.closing = True
+            self.metadata_stop.set()
             for identifier, (stop, thread) in self.running.items():
                 stop.set()
                 task = self.tasks[identifier]
@@ -455,6 +491,8 @@ class TaskManager:
             thread.join(timeout=.2)
         if self.scheduler.is_alive():
             self.scheduler.join(timeout=1)
+        if self.metadata_worker.is_alive():
+            self.metadata_worker.join(timeout=1)
         with self.lock:
             if not self.running and not self.db_closed:
                 self.db.close()

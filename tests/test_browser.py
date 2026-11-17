@@ -128,6 +128,26 @@ class BrowserTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 browser.validate_course_url(url)
 
+    def test_metadata_lookup_reads_live_base_info_without_playing(self):
+        metadata_response = response("https://app123.h5.xiaoeknow.com/_alive/v3/base_info", content_type="application/json")
+        metadata_response.json = lambda: {"data": {"alive_info": {"zb_start_at": 1783425600}}}
+        page = Page(Clock(), [metadata_response])
+        with patch.object(self.service, "_new_page", return_value=page):
+            result = self.service._metadata(SHARE, threading.Event(), self.service._login["id"])
+        self.assertEqual(result, {"live_started_at": "2026-07-07T12:00:00+00:00"})
+        self.assertTrue(page.closed)
+        self.assertEqual(page.listeners["response"], [])
+        metadata_response.url = "https://untrusted.example/v3/base_info"
+        self.assertEqual(self.service._response_metadata(metadata_response), {})
+        metadata_response.url = "https://app123.h5.xiaoeknow.com/_alive/comments"
+        self.assertEqual(self.service._response_metadata(metadata_response), {})
+
+    def test_playback_resolution_also_keeps_live_time(self):
+        metadata_response = response("https://app123.h5.xiaoeknow.com/_alive/v3/base_info", content_type="application/json")
+        metadata_response.json = lambda: {"data": {"alive_info": {"zb_start_at": 1783425600}}}
+        result = self.run_capture([metadata_response, response(PLAYLIST)])
+        self.assertEqual(result["live_started_at"], "2026-07-07T12:00:00+00:00")
+
     def test_official_short_shares_are_accepted_but_lookalikes_are_rejected(self):
         self.assertEqual(browser.validate_course_url(SHARE), SHARE)
         for url in ("https://xetslk.com.evil.test/sl/3a40ht", "https://xetslk.com@evil.test/sl/3a40ht",

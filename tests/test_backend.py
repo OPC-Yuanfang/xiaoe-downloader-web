@@ -131,18 +131,41 @@ class QueueTests(unittest.TestCase):
         manager = self.manager(start=False, downloader_factory=CaptureDownload)
         task = manager.add({"urls": ["https://zg371.xetslk.com/sl/first"]})["added"][0]
         resolved = {"media_url":"https://cdn.example/confusion_index/video.m3u8?sign=playlist-secret",
+                    "live_started_at":"2026-07-07T20:00:00+08:00",
                     "referer":"https://app123.h5.xiaoeknow.com/course",
                     "segment_candidates":["https://cdn.example/real-video/0.ts?sign=segment-secret"],
                     "headers":{"Cookie":"session=private-cookie", "Origin":"https://app123.h5.xiaoeknow.com"}}
         with patch.object(manager.browser, "resolve", return_value=resolved):
             manager._run(task["id"], threading.Event())
         self.assertEqual(received[0]["segment_candidates"], resolved["segment_candidates"])
+        self.assertEqual(manager.state()["tasks"][0]["live_started_at"], "2026-07-07T12:00:00+00:00")
         public = json.dumps(manager.state())
         for private in ("playlist-secret", "segment-secret", "private-cookie", "segment_candidates"):
             self.assertNotIn(private, public)
         manager.tasks[task["id"]]["status"] = "needs_auth"
         manager.action(task["id"], "retry")
         self.assertNotIn("segment_candidates", manager.tasks[task["id"]])
+
+    def test_live_dates_sort_newest_first_and_missing_dates_follow(self):
+        manager = self.manager(start=False)
+        tasks = manager.add({"urls": [f"https://zg371.xetslk.com/sl/{name}" for name in ("old", "new", "unknown", "unknown-latest")]})["added"]
+        for task, created in zip(tasks, ("2026-11-17", "2026-11-16", "2026-11-18", "2026-11-19")):
+            manager.tasks[task["id"]]["created_at"] = created + "T00:00:00+00:00"
+        manager.tasks[tasks[0]["id"]]["live_started_at"] = "2026-07-07T12:00:00+00:00"
+        manager.tasks[tasks[1]["id"]]["live_started_at"] = "2026-07-08T12:00:00+00:00"
+        self.assertEqual([t["id"] for t in manager.state()["tasks"]], [tasks[i]["id"] for i in (1, 0, 3, 2)])
+
+    def test_backfill_preserves_existing_downloads_and_survives_restart(self):
+        manager = self.manager(start=False)
+        task = manager.add({"urls": ["https://zg371.xetslk.com/sl/old"]})["added"][0]
+        manager.tasks[task["id"]].update(status="completed", progress=100, downloaded_bytes=1234, output_path="/existing/video.mp4")
+        with patch.object(manager.browser, "metadata", create=True, return_value={"live_started_at": "2026-07-07 20:00:00"}):
+            manager._backfill_metadata()
+        restarted = self.manager(start=False)
+        public = restarted.state()["tasks"][0]
+        self.assertEqual(public["live_started_at"], "2026-07-07T12:00:00+00:00")
+        self.assertEqual((public["status"], public["progress"], public["downloaded_bytes"], public["output_path"]),
+                         ("completed", 100, 1234, "/existing/video.mp4"))
 
     def test_restart_recovers_active_and_queued_tasks_as_paused(self):
         manager = self.manager(start=False)

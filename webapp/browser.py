@@ -18,6 +18,7 @@ from urllib.parse import urlsplit, urlunsplit
 import uuid
 import webbrowser
 
+from .metadata import live_metadata
 
 COURSE_DOMAINS = ("xiaoe-tech.com", "xiaoeknow.com", "xiaoe-cloud.com", "xiaoetong.com", "xetslk.com")
 
@@ -181,6 +182,64 @@ class BrowserService:
                 return future.result(timeout=0.25)
             except concurrent.futures.TimeoutError:
                 continue
+
+    def metadata(self, url: str, stop_event: threading.Event) -> dict:
+        """Read dates in the background without playing or downloading a video."""
+        url = validate_course_url(url)
+        if not self._installed():
+            return {}
+        with self._lock:
+            generation = self._login["id"]
+        self._check_resolution(stop_event, generation)
+        future = self._submit(self._metadata, url, stop_event, generation, priority=2)
+        while True:
+            if stop_event.is_set() or self._closing.is_set():
+                future.cancel()
+                return {}
+            try:
+                return future.result(timeout=.25)
+            except concurrent.futures.TimeoutError:
+                continue
+
+    @staticmethod
+    def _response_metadata(response):
+        # Other course APIs contain purchase, token and comment timestamps.
+        # Only the live room base-info response describes this broadcast.
+        try:
+            validate_course_url(response.url)
+            if response.status == 200 and urlsplit(response.url).path.rstrip("/").endswith("/v3/base_info"):
+                return live_metadata(response.json())
+        except Exception:
+            pass
+        return {}
+
+    def _metadata(self, url, stop_event, generation):
+        self._check_resolution(stop_event, generation)
+        self._visible_requested = False
+        page = self._new_page()
+        result = {}
+
+        def seen(response):
+            result.update(self._response_metadata(response))
+
+        page.on("response", seen)
+        try:
+            try:
+                page.goto(url, wait_until="commit", timeout=8000)
+            except Exception:
+                if page.is_closed():
+                    return {}
+            deadline = time.monotonic() + 8
+            while not result and time.monotonic() < deadline and not page.is_closed():
+                self._check_resolution(stop_event, generation)
+                page.wait_for_timeout(200)
+            return result
+        finally:
+            page.remove_listener("response", seen)
+            try:
+                page.close()
+            except Exception:
+                pass
 
     def _ensure_context(self):
         if self._context is not None:
@@ -384,6 +443,7 @@ class BrowserService:
         page = self._new_page()
         playlists, videos, segments = [], [], []
         media_headers = {}
+        metadata = {}
 
         def authorized_headers(response):
             try:
@@ -399,6 +459,7 @@ class BrowserService:
             return result
 
         def response_seen(response):
+            metadata.update(self._response_metadata(response))
             try:
                 if response.status not in (200, 206):
                     return
@@ -465,7 +526,7 @@ class BrowserService:
                             final_url = validate_course_url(final_url)
                         except ValueError:
                             raise RuntimeError("分享链接跳转到了未支持的页面，请复制浏览器中的小鹅通课程地址后重试") from None
-                        result = {"media_url": selected, "referer": final_url, "title": title[:180]}
+                        result = {"media_url": selected, "referer": final_url, "title": title[:180], **metadata}
                         if media_headers.get(selected):
                             result["headers"] = media_headers[selected]
                         if playlists and segments:

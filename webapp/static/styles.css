@@ -168,6 +168,10 @@ progress.task-progress{appearance:none;-webkit-appearance:none;display:block;wid
   .login-launch-status.is-opening .login-state-icon svg, #login-open-button[aria-busy="true"] #login-open-icon svg { animation: none; }
 }
 
+.task-title-copy { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.task-title-copy h3 { display: inline; }
+.task-title-copy .task-date { display: inline-block; margin-left: 10px; }
+.task-date { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* Keep all four task controls balanced on narrow phones. */
 .more-label { display: none; }
 @media (max-width: 480px) {
